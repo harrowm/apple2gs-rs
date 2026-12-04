@@ -14,6 +14,10 @@ struct App {
     texture: Option<egui::TextureHandle>,
     audio: Arc<Mutex<Vec<f32>>>,
     last: std::time::Instant,
+    /// Emulated time against wall time since the speed readout was last updated, and the result
+    /// (emulated seconds per real second).
+    meter: (std::time::Instant, u64),
+    measured_speed: f64,
     debt: f64,
     frames: u64,
     _stream: Option<cpal::Stream>,
@@ -509,6 +513,8 @@ impl App {
                         ui.close();
                     }
                 });
+                ui.label(format!("{:.1}x", self.measured_speed))
+                    .on_hover_text("Emulated time per real time (1x is a real Apple IIgs)");
                 ui.label(&self.status);
             });
         });
@@ -826,6 +832,16 @@ impl eframe::App for App {
             }
         }
         self.frames += 1;
+        // The speed readout: emulated seconds per real second over the last half second.
+        let wall = self.meter.0.elapsed().as_secs_f64();
+        if self.paused {
+            self.meter = (std::time::Instant::now(), self.gs.hw.time);
+            self.measured_speed = 0.0;
+        } else if wall >= 0.5 {
+            let emulated = self.gs.hw.time.saturating_sub(self.meter.1) as f64 / clock::MASTER_HZ;
+            self.measured_speed = emulated / wall;
+            self.meter = (std::time::Instant::now(), self.gs.hw.time);
+        }
         // Not while a mouse button is down, so dragging a slider does not write a file every
         // frame: it is saved when the button is let go.
         if !ctx.input(|i| i.pointer.any_down()) {
@@ -1022,6 +1038,8 @@ fn main() -> eframe::Result<()> {
         texture: None,
         audio,
         last: std::time::Instant::now(),
+        meter: (std::time::Instant::now(), 0),
+        measured_speed: 1.0,
         debt: 0.0,
         frames: 0,
         _stream: stream,
