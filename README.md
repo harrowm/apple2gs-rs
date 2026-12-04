@@ -56,7 +56,7 @@ Command on a Mac (Alt elsewhere) with Option as the Mac's Option key. The host's
 Disk images are changed in place: every block the emulated machine writes goes straight into the image
 file, so there is no save step and no "eject to save". That also means the Installer disks are modified if
 you let anything write to them, so **keep a copy of any image you care about**. Settings (speed, RAM size, volume and so on) are remembered
-in `~/.config/apple2gs-rs/settings.json`.
+in `~/.config/apple2gs-rs/settings.json`. The Control Panel's battery RAM is kept in `bram.bin` beside it (delete it for the ROM defaults).
 
 ## Install System 6.0.2 onto a hard disk
 

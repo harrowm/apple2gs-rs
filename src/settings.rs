@@ -66,6 +66,11 @@ impl Settings {
         )
     }
 
+    /// The battery-backed RAM (256 bytes) lives beside the settings, so Control Panel choices last.
+    pub fn bram_path() -> Option<PathBuf> {
+        Some(Settings::path()?.with_file_name("bram.bin"))
+    }
+
     /// Values a hand-edited file could get wrong are pulled back into range.
     fn sanitised(mut self) -> Settings {
         let valid_ram = (256..=8192).contains(&self.ram_kb) && self.ram_kb % 64 == 0;

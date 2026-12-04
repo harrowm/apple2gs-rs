@@ -652,8 +652,25 @@ fn open_audio(queue: Arc<Mutex<Vec<f32>>>) -> Option<cpal::Stream> {
     Some(stream)
 }
 
+impl App {
+    /// Write the BRAM out when the program has changed it.
+    fn save_bram_if_changed(&mut self) {
+        if let Some(bram) = self.gs.hw.rtc.take_bram_if_changed()
+            && let Some(path) = Settings::bram_path()
+        {
+            if let Some(dir) = path.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            if let Err(e) = std::fs::write(&path, bram) {
+                eprintln!("apple2gs: cannot save {}: {e}", path.display());
+            }
+        }
+    }
+}
+
 impl eframe::App for App {
     fn on_exit(&mut self) {
+        self.save_bram_if_changed();
         self.save_settings_if_changed();
     }
 
@@ -667,6 +684,7 @@ impl eframe::App for App {
         self.debt += dt * clock::MASTER_HZ;
         let mut ticks = (self.debt * self.speed) as u64;
         self.debt = 0.0;
+        self.save_bram_if_changed();
         // Let the audio device set the pace at 1x: keep about 50-200 ms queued so that frame-time
         // jitter never starves it (an underrun is a click).
         if self._stream.is_some() && self.speed == 1.0 && !self.max_speed && !self.paused {
@@ -959,6 +977,10 @@ fn main() -> eframe::Result<()> {
         .unwrap_or_else(|_| Gs::new(rom, 1024).expect("ROM size"));
     gs.hw.ntsc = settings.ntsc;
     gs.hw.rtc.set_from_host();
+    // The BRAM (Control Panel settings) is remembered between runs.
+    if let Some(saved) = Settings::bram_path().and_then(|p| std::fs::read(p).ok()) {
+        gs.hw.rtc.load_bram(&saved);
+    }
     // An optional character generator beside the ROM (see examples/charrom_from_dealer_disk.rs).
     if let Ok(bytes) = std::fs::read(rom_path.with_file_name("charrom.bin")) {
         if !gs.hw.set_chargen(&bytes) {

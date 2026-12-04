@@ -52,6 +52,9 @@ pub struct Rtc {
     state: State,
     /// Machine time (14M ticks) up to which `seconds` is current.
     counted_to: u64,
+    /// A BRAM byte has changed since the front end last saved the BRAM.
+    #[serde(skip)]
+    bram_dirty: bool,
 }
 
 impl Default for Rtc {
@@ -63,6 +66,7 @@ impl Default for Rtc {
             test: 0,
             state: State::Idle,
             counted_to: 0,
+            bram_dirty: false,
         }
     }
 }
@@ -131,6 +135,11 @@ impl Rtc {
                 read,
                 what: Register::Seconds((c >> 2) & 3),
             },
+            // The old short form `%x010ab01`: BRAM bytes `$10-$13`. The IIGS ROM does not use it.
+            0x20..=0x2F => State::NeedData {
+                read,
+                what: Register::Bram(0x10 | (c >> 2) & 3),
+            },
             0x40..=0x7F => State::NeedData {
                 read,
                 what: Register::Bram((c >> 2) & 0xF),
@@ -150,6 +159,23 @@ impl Rtc {
         }
     }
 
+    /// Replace the BRAM with a saved copy (256 bytes); anything else is ignored.
+    pub fn load_bram(&mut self, saved: &[u8]) -> bool {
+        match <[u8; 256]>::try_from(saved) {
+            Ok(b) => {
+                self.bram = b;
+                self.bram_dirty = false;
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    /// The BRAM, if it has changed since the last time this returned it.
+    pub fn take_bram_if_changed(&mut self) -> Option<[u8; 256]> {
+        std::mem::take(&mut self.bram_dirty).then_some(self.bram)
+    }
+
     fn read_register(&self, what: Register) -> u8 {
         match what {
             Register::Seconds(n) => (self.seconds >> (8 * n)) as u8,
@@ -164,7 +190,10 @@ impl Rtc {
             Register::Seconds(n) => {
                 self.seconds = self.seconds & !(0xFF << (8 * n)) | (v as u32) << (8 * n)
             }
-            Register::Bram(a) if !self.write_protect => self.bram[a as usize] = v,
+            Register::Bram(a) if !self.write_protect => {
+                self.bram_dirty |= self.bram[a as usize] != v;
+                self.bram[a as usize] = v;
+            }
             Register::Bram(_) => {}
             Register::Test => self.test = v,
             Register::WriteProtect => self.write_protect = v & 0x80 != 0,
@@ -192,6 +221,33 @@ mod tests {
         let mut d = 0;
         rtc.transfer(&mut d, true, true);
         d
+    }
+
+    #[test]
+    fn the_old_short_bram_form_reaches_bytes_10_to_13() {
+        let mut rtc = Rtc::default();
+        write_bytes(&mut rtc, &[0x29, 0x5C]); // %0010 1001: byte $12
+        assert_eq!(rtc.bram[0x12], 0x5C);
+        assert_eq!(read_after(&mut rtc, &[0xA9]), 0x5C);
+    }
+
+    #[test]
+    fn changed_bram_is_reported_once_and_a_saved_copy_loads() {
+        let mut rtc = Rtc::default();
+        assert!(rtc.take_bram_if_changed().is_none());
+        write_bytes(&mut rtc, &[0x40, 0x11]);
+        assert_eq!(rtc.take_bram_if_changed().unwrap()[0], 0x11);
+        assert!(rtc.take_bram_if_changed().is_none(), "reported once");
+        write_bytes(&mut rtc, &[0x40, 0x11]);
+        assert!(
+            rtc.take_bram_if_changed().is_none(),
+            "same value: no change"
+        );
+        let mut saved = [0u8; 256];
+        saved[7] = 9;
+        assert!(rtc.load_bram(&saved));
+        assert_eq!(rtc.bram[7], 9);
+        assert!(!rtc.load_bram(&saved[..10]), "wrong size is refused");
     }
 
     #[test]

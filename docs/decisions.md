@@ -146,6 +146,11 @@ the whole 32 MB image, is gone. If the file cannot be written the guest gets an 
 unchanged. Restoring a save state writes the restored images out in full, since they replace what the files
 held. Reads never touch the file.
 
+**BRAM is remembered.** The 256 bytes of battery-backed RAM are saved to `~/.config/apple2gs-rs/bram.bin` whenever a program
+changes a byte (checked every frame, and on exit) and loaded at start, so Control Panel settings last like they do on a real
+machine. Delete the file to get the ROM's defaults back. The checksum in `$FC-$FF` is the ROM's business: the file is the
+bytes as the ROM left them.
+
 ## D22. The 3.5" drive is emulated at bit level; the slot-5 firmware hook is off while a floppy is in it
 The IWM reads bits from a track stream built from the block image (`gcr35.rs`), at 2 us a bit, with the drive's
 protocol (CA0-CA2 + SEL select a function, LSTRB strobes a control function, the sense line returns status) in
