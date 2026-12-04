@@ -104,7 +104,9 @@ impl Gs {
         {
             return self.disk_call(entry);
         }
-        self.cpu.step(&mut self.hw)
+        let cycles = self.cpu.step(&mut self.hw);
+        self.hw.raster_to(self.hw.time);
+        cycles
     }
 
     /// Insert a disk image (raw ProDOS-order blocks, or a ProDOS-order 2IMG) as the next slot-7 unit.

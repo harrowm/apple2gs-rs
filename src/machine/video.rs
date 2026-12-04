@@ -7,12 +7,16 @@
 //! modes are 560x384 (280x192 doubled both ways) centred in a border of the border colour. *(Decision D10:
 //! the real border is wider; this keeps the canvas a fixed size.)*
 //!
-//! The picture is built from memory at the moment of the call, a whole frame at a time. Scan-line
-//! palette and control bytes are read per line, so a program that fills in a different palette for
-//! every line looks right; changing them *during* the frame with a raster interrupt does not
-//! (that needs lines rendered as the beam passes: M9).
+//! The Apple II modes are built from memory at the moment of the call, a whole frame at a time.
+//! Super Hi-Res is drawn **as the beam passes**: after every instruction (and before every write into
+//! the SHR area) the pixels the beam has crossed since last time are drawn from the memory as it is
+//! now. A raster interrupt that changes the palette or control byte part-way down the screen, or a
+//! program that rewrites a palette entry in the middle of a line, therefore shows up where the real
+//! machine shows it. The finished frame is kept for `render_frame`.
 
+use super::clock::{LINES_PER_FRAME, TICKS_PER_LINE};
 use super::font;
+use super::interrupts::DISPLAY_START;
 use super::memory::Hw;
 
 pub const WIDTH: usize = 640;
@@ -56,7 +60,132 @@ pub enum Mode {
     DoubleHiRes,
 }
 
+/// Tick within a line at which the 640 SHR pixels start (slow cycle 25 of 65), and how many ticks they take.
+const ACTIVE_START: u64 = 352;
+const ACTIVE_TICKS: u64 = 560;
+
+/// The Super Hi-Res picture being drawn by the beam, and the last complete frame.
+pub struct ShrRaster {
+    /// Absolute scan line (counted from power-on) the beam is on, and how many of its 640 pixels are drawn.
+    line: u64,
+    x: usize,
+    /// Fill mode: the last non-zero colour on this line so far.
+    fill_last: usize,
+    building: Vec<u32>,
+    shown: Vec<u32>,
+    shown_valid: bool,
+}
+
+impl ShrRaster {
+    fn new(line: u64) -> Self {
+        ShrRaster {
+            line,
+            x: 0,
+            fill_last: 0,
+            building: vec![0; WIDTH * 200],
+            shown: vec![0; WIDTH * 200],
+            shown_valid: false,
+        }
+    }
+}
+
 impl Hw {
+    /// Draw the Super Hi-Res pixels the beam has passed up to `now`.
+    pub fn raster_to(&mut self, now: u64) {
+        let target = now / TICKS_PER_LINE;
+        let shr = self.newvideo & 0x80 != 0;
+        let mut r = match self.raster.take() {
+            Some(r) => r,
+            None if shr => Box::new(ShrRaster::new(target)),
+            None => return,
+        };
+        if !shr {
+            // Not drawing: just keep up, and forget the old picture.
+            r.line = target;
+            r.x = 0;
+            r.shown_valid = false;
+            self.raster = Some(r);
+            return;
+        }
+        // If the screen was off a long time, skip whole frames of lines.
+        if target > r.line + 2 * LINES_PER_FRAME {
+            r.line = target - LINES_PER_FRAME;
+            r.x = 0;
+        }
+        while r.line <= target {
+            let frame_line = r.line % LINES_PER_FRAME;
+            let row = frame_line.wrapping_sub(DISPLAY_START);
+            let end_x = if r.line < target {
+                WIDTH
+            } else {
+                let tick = now % TICKS_PER_LINE;
+                (tick.saturating_sub(ACTIVE_START) * WIDTH as u64 / ACTIVE_TICKS).min(WIDTH as u64)
+                    as usize
+            };
+            if row < 200 && end_x > r.x {
+                let row = row as usize;
+                let (x0, mut last) = (r.x, r.fill_last);
+                self.shr_span(
+                    row,
+                    x0,
+                    end_x,
+                    &mut last,
+                    &mut r.building[row * WIDTH..(row + 1) * WIDTH],
+                );
+                r.fill_last = last;
+                r.x = end_x;
+            }
+            if r.line == target {
+                break;
+            }
+            // The line is finished.
+            if row == 199 {
+                std::mem::swap(&mut r.building, &mut r.shown);
+                r.building.copy_from_slice(&r.shown);
+                r.shown_valid = true;
+            }
+            r.line += 1;
+            r.x = 0;
+            r.fill_last = 0;
+        }
+        self.raster = Some(r);
+    }
+
+    /// Canvas pixels `x0..x1` of Super Hi-Res line `line`, from memory as it is now. `last` carries
+    /// fill mode's "last colour" along the line.
+    fn shr_span(&self, line: usize, x0: usize, x1: usize, last: &mut usize, out: &mut [u32]) {
+        let ctl = self.slow_ram[0x1_9D00 + line];
+        let palette = (ctl & 0xF) as usize;
+        let colour = |index: usize| -> u32 {
+            let at = 0x1_9E00 + palette * 32 + index * 2;
+            rgb12(u16::from(self.slow_ram[at]) | u16::from(self.slow_ram[at + 1]) << 8)
+        };
+        let pixels = &self.slow_ram[0x1_2000 + line * 160..0x1_2000 + line * 160 + 160];
+        if ctl & 0x80 != 0 {
+            for (x, px) in out.iter_mut().enumerate().take(x1).skip(x0) {
+                let p = x % 4;
+                let v = (pixels[x / 4] >> (6 - 2 * p) & 3) as usize;
+                *px = colour([8, 12, 0, 4][p] + v);
+            }
+        } else {
+            let fill = ctl & 0x20 != 0;
+            // Fill mode needs the colours of the pixels before x0 too (only their last non-zero one,
+            // which `last` already holds when the span continues a line).
+            for (x, px) in out.iter_mut().enumerate().take(x1).skip(x0) {
+                let n = x / 2;
+                let mut v = (pixels[n / 2] >> (4 - 4 * (n % 2)) & 0xF) as usize;
+                if fill {
+                    if v == 0 {
+                        v = *last;
+                    } else {
+                        *last = v;
+                    }
+                }
+                *px = colour(v);
+            }
+        }
+    }
+
     /// The video mode currently selected by the soft switches.
     pub fn video_mode(&self) -> Mode {
         let sw = &self.sw;
@@ -79,6 +208,17 @@ impl Hw {
         let border = APPLE_COLORS[(self.border & 0xF) as usize];
         let mut pixels = vec![border; WIDTH * HEIGHT];
         match self.video_mode() {
+            Mode::SuperHiRes if self.raster.as_ref().is_some_and(|r| r.shown_valid) => {
+                let r = self.raster.as_ref().unwrap();
+                // The raster canvas is 200 lines; double them to the 400-line frame.
+                for line in (0..200).rev() {
+                    let row = r.shown[line * WIDTH..(line + 1) * WIDTH].to_vec();
+                    for dy in 0..2 {
+                        let y = line * 2 + dy;
+                        pixels[y * WIDTH..(y + 1) * WIDTH].copy_from_slice(&row);
+                    }
+                }
+            }
             Mode::SuperHiRes => {
                 for line in 0..200 {
                     let mut row = [0u32; 640];
@@ -312,6 +452,7 @@ impl Hw {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::machine::interrupts::VBL_LINE;
 
     fn hw() -> Hw {
         Hw::new(vec![0; 0x40000], 1024).unwrap()
@@ -487,5 +628,53 @@ mod tests {
         assert_eq!(f.pixel(1, 0), 0xEEEEEE, "pixel 1: entry 12 + 2");
         assert_eq!(f.pixel(2, 0), 0x333333, "pixel 2: entry 0 + 3");
         assert_eq!(f.pixel(3, 0), 0x444444, "pixel 3: entry 4 + 0");
+    }
+
+    /// Colour 1 of palette 0 is set to `entry`.
+    fn set_colour1(h: &mut Hw, entry: u16) {
+        h.slow_ram[0x1_9E02] = entry as u8;
+        h.slow_ram[0x1_9E03] = (entry >> 8) as u8;
+    }
+
+    /// Run the beam to the start of frame line `line` (plus `tick` ticks) of frame 0.
+    fn beam_to(h: &mut Hw, line: u64, tick: u64) {
+        h.time = line * TICKS_PER_LINE + tick;
+        h.raster_to(h.time);
+    }
+
+    #[test]
+    fn a_palette_change_part_way_down_shows_from_that_line() {
+        let mut h = shr();
+        h.slow_ram[0x1_2000..0x1_2000 + 160 * 200].fill(0x11); // colour 1 everywhere
+        set_colour1(&mut h, 0x0F00); // red
+        beam_to(&mut h, DISPLAY_START, 0);
+        beam_to(&mut h, DISPLAY_START + 100, 0); // lines 0..99 drawn red
+        set_colour1(&mut h, 0x000F); // blue for the rest
+        beam_to(&mut h, VBL_LINE, 0);
+        let f = h.render_frame(false);
+        assert_eq!(
+            f.pixel(10, 2 * 99),
+            0xFF0000,
+            "line 99 was drawn before the change"
+        );
+        assert_eq!(f.pixel(10, 2 * 100), 0x0000FF, "line 100 after it");
+    }
+
+    #[test]
+    fn a_palette_write_in_the_middle_of_a_line_splits_it() {
+        let mut h = shr();
+        h.slow_ram[0x1_2000..0x1_2000 + 160 * 200].fill(0x11);
+        set_colour1(&mut h, 0x0F00);
+        beam_to(&mut h, DISPLAY_START, 0);
+        beam_to(&mut h, DISPLAY_START + 5, ACTIVE_START + ACTIVE_TICKS / 2);
+        set_colour1(&mut h, 0x000F);
+        beam_to(&mut h, VBL_LINE, 0);
+        let f = h.render_frame(false);
+        assert_eq!(
+            f.pixel(100, 10),
+            0xFF0000,
+            "left half drawn before the write"
+        );
+        assert_eq!(f.pixel(600, 10), 0x0000FF, "right half after it");
     }
 }

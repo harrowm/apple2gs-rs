@@ -65,6 +65,8 @@ pub struct Hw {
     pub(crate) rom_first_bank: usize,
     pub sw: Switches,
     pub shadow: Shadow,
+    /// Super Hi-Res lines drawn as the beam passes (see `video.rs`); created on first use.
+    pub(crate) raster: Option<Box<super::video::ShrRaster>>,
     /// Speed register (`$C036`): bit 7 fast, bit 6 power-on, bit 4 shadow all banks, bits 3:0 slot speed.
     pub speed: u8,
     /// Slot ROM select (`$C02D`): bit n set means slot n's card ROM (clear: internal ROM).
@@ -126,6 +128,7 @@ impl Hw {
             border: 0,
             monocolor: 0,
             langsel: 0,
+            raster: None,
             time: 0,
             bus_latch: 0,
             unknown_io: BTreeMap::new(),
@@ -369,6 +372,18 @@ impl Hw {
         );
         self.charge(slow);
         self.bus_latch = value;
+        // A write into the Super Hi-Res area: draw what the beam has passed so far first.
+        let shr_index = match target {
+            Target::Fast { shadow, .. } => shadow,
+            Target::Slow(index) => Some(index),
+            _ => None,
+        };
+        if let Some(i) = shr_index
+            && (0x1_2000..0x1_A000).contains(&i)
+            && self.newvideo & 0x80 != 0
+        {
+            self.raster_to(self.time);
+        }
         match target {
             Target::Fast { index, shadow } => {
                 self.fast_ram[index] = value;

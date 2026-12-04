@@ -143,3 +143,10 @@ protocol (CA0-CA2 + SEL select a function, LSTRB strobes a control function, the
 `drive35.rs`. Reasons: demos like Modulae call the ROM's 3.5" driver and read its workspace, and only the real
 driver can fill that in. Disks given as SmartPort units (hard disks, the Installer set) still use the firmware-level
 slot-7 device, so GS/OS installs are fast. A floppy in the IWM is read-only for now (write protect reads as locked).
+
+## D23. Super Hi-Res is rendered as the beam passes; other modes are still per frame
+`Hw::raster_to` draws the SHR pixels the beam has crossed, from memory as it is at that moment. It runs after every
+instruction and before any CPU write into the SHR area (`$E1:2000-9FFF`), so a write splits the line at the beam's
+position (display starts at slow cycle 25 of 65). The finished frame is kept for the UI. Cost is a few comparisons
+per instruction. Not modelled: the border, DMA/refresh stalls moving the beam, and reads of video RAM by the VGC
+seeing shadow-register latency.

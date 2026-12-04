@@ -36,7 +36,7 @@ See `decisions.md` for design choices and `verify.md` for facts to check against
 
 ## Modulae (FTA demo, 800K floppy image)
 Status: **loads and shows its first picture** with the real 3.5" drive emulated (`--floppy disks/MODULAE.2MG`,
-or Disk → Insert 3.5" floppy then Reset). Not yet checked past that: palette per scan line, DOC music, timing.
+or Disk → Insert 3.5" floppy then Reset). Running on past the first picture (animated letters); DOC music and exact timing still to check.
 What the disk does, found by tracing it headless (no other emulator's source consulted):
 - Block 0 boots, then the demo's loader calls **slot 5** (`JSR $C50D`, the built-in 3.5" SmartPort) directly,
   and stage 2 (`$9400`) loads the rest of the disk with **its own track loader**, which reads the ROM 3.5" driver's
@@ -48,8 +48,10 @@ What the disk does, found by tracing it headless (no other emulator's source con
   head select) and `gcr35.rs` (GCR 6-and-2 tracks built from the block image: zoned 12 to 8 sectors, 394 to 590 rpm).
   While a 3.5" disk is in the IWM the slot-5 hook is off and the ROM's driver does everything; it boots the System
   6 Installer from the emulated drive in real time (about 45 s of emulated time for the first screen).
-- Still to do: per-line SHR rendering (we draw each frame from the state at its end), scan-line interrupts timed
-  per line, DOC checks against the demo's music, cycle-exact timing.
+- Super Hi-Res is drawn as the beam passes (`video.rs`, `raster_to`), so mid-frame palette/SCB changes and
+  mid-line palette writes show where the real machine shows them. With that the demo's globe and spinning letters
+  draw. The other video modes are still drawn a frame at a time.
+- Still to do: DOC checks against the demo's music, cycle-exact timing.
 
 ### How the 3.5" drive was verified
 No sector was written from memory: the ROM's own driver is the oracle. It rejected our first tracks until (1) the
