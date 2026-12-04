@@ -50,7 +50,8 @@ struct App {
     screen_rect: Option<egui::Rect>,
     display_scale: f32,
     /// Height of the menu bar as last drawn, for sizing the window.
-    menu_height: f32,
+    /// Window size minus the room the picture gets, measured each frame (menu bar, margins, borders).
+    chrome: egui::Vec2,
     /// File name of the floppy last put in the 3.5" drive, for the Disk menu.
     floppy_name: Option<String>,
     /// Arrow keys act as a joystick on the game port (Option and Command are its buttons).
@@ -65,12 +66,12 @@ const BORDER: f32 = 12.0;
 /// Menu bar height used for the first window, before the real one has been measured.
 const MENU_HEIGHT_GUESS: f32 = 34.0;
 
-/// Window size that shows the 640x400 screen at `scale` with a menu bar `menu_height` tall. If the
-/// bar is under-counted, integer scaling rounds the picture down a whole step.
-fn window_size(scale: f32, menu_height: f32) -> [f32; 2] {
+/// Window size that shows the 640x400 screen at `scale` with `chrome` (everything around the picture)
+/// around it. A little slack keeps integer scaling from rounding the picture down a whole step.
+fn window_size(scale: f32, chrome: egui::Vec2) -> [f32; 2] {
     [
-        video::WIDTH as f32 * scale + 2.0 * BORDER,
-        video::HEIGHT as f32 * scale + menu_height + 2.0 * BORDER,
+        video::WIDTH as f32 * scale + chrome.x + 1.0,
+        video::HEIGHT as f32 * scale + chrome.y + 1.0,
     ]
 }
 
@@ -216,7 +217,7 @@ impl App {
     }
 
     fn menus(&mut self, root: &mut egui::Ui) {
-        let bar = egui::Panel::top("menu").show(root, |ui| {
+        egui::Panel::top("menu").show(root, |ui| {
             egui::MenuBar::new().ui(ui, |ui| {
                 ui.menu_button("File", |ui| {
                     if ui.button("Save state...").clicked() {
@@ -452,7 +453,7 @@ impl App {
                 ui.menu_button("View", |ui| {
                     for (label, scale) in [("Window size 1x", 1.0), ("Window size 2x", 2.0)] {
                         if ui.button(label).clicked() {
-                            let [w, h] = window_size(scale, self.menu_height);
+                            let [w, h] = window_size(scale, self.chrome);
                             ui.ctx().send_viewport_cmd(egui::ViewportCommand::InnerSize(
                                 egui::vec2(w, h),
                             ));
@@ -484,7 +485,6 @@ impl App {
                 ui.label(&self.status);
             });
         });
-        self.menu_height = bar.response.rect.height();
     }
 
     fn windows(&mut self, ctx: &egui::Context) {
@@ -834,6 +834,7 @@ impl eframe::App for App {
         egui::CentralPanel::default().frame(frame).show(root, |ui| {
             if let Some(t) = &self.texture {
                 let avail = ui.available_size();
+                self.chrome = ctx.content_rect().size() - avail;
                 let mut scale = (avail.x / video::WIDTH as f32).min(avail.y / video::HEIGHT as f32);
                 if self.integer_scaling {
                     scale = scale.floor().max(1.0);
@@ -966,7 +967,7 @@ fn main() -> eframe::Result<()> {
         saved_settings: settings,
         screen_rect: None,
         display_scale: 1.0,
-        menu_height: MENU_HEIGHT_GUESS,
+        chrome: egui::vec2(2.0 * BORDER, MENU_HEIGHT_GUESS + 2.0 * BORDER),
         floppy_name,
         joystick: false,
         floppy525_names,
@@ -974,8 +975,10 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "Apple IIGS",
         eframe::NativeOptions {
-            viewport: egui::ViewportBuilder::default()
-                .with_inner_size(window_size(1.0, MENU_HEIGHT_GUESS)),
+            viewport: egui::ViewportBuilder::default().with_inner_size(window_size(
+                1.0,
+                egui::vec2(2.0 * BORDER, MENU_HEIGHT_GUESS + 2.0 * BORDER),
+            )),
             ..Default::default()
         },
         Box::new(|_| Ok(Box::new(app))),
