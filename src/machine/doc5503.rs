@@ -145,7 +145,7 @@ impl Doc {
                 control: CTL_HALT,
                 ..Osc::default()
             }; 32],
-            enable: 2,
+            enable: 0,
             adc: 0x80,
             pending: VecDeque::new(),
             last_interrupt: 31,
@@ -165,9 +165,11 @@ impl Doc {
         std::array::from_fn(|n| self.osc[n].out)
     }
 
-    /// The number of oscillators being scanned (1-32).
+    /// The number of oscillators being scanned (1-32). The datasheet loads 62 to enable all 32 and
+    /// says one is always enabled, so the count is the register's bits 5:1 plus one. (Checked
+    /// against a recording of Modulae on real hardware: its tempo only matches with this count.)
     pub fn active(&self) -> usize {
-        ((self.enable >> 1) as usize).clamp(1, 32)
+        ((self.enable >> 1) as usize + 1).clamp(1, 32)
     }
 
     /// Ticks between scans: one slot per active oscillator plus two refresh slots.
@@ -398,7 +400,7 @@ mod tests {
         assert_eq!(d.read(0xC3), 0x80);
         d.write(0xE1, 62);
         assert_eq!(d.read(0xE1) & 0x3E, 62);
-        assert_eq!(d.active(), 31);
+        assert_eq!(d.active(), 32, "62 enables all 32");
     }
 
     #[test]
@@ -479,6 +481,7 @@ mod tests {
         ram[0x101] = 0x70;
         ram[0x102] = 0;
         let mut doc = Doc::default();
+        // Only oscillator 0 is scanned (the register's reset value), so the partner just changes state.
         for n in 0..2u8 {
             doc.write(0x20 + n, 0x02);
             doc.write(0x40 + n, 0xFF);
@@ -516,25 +519,35 @@ mod tests {
     fn the_scan_rate_depends_on_the_enable_register() {
         let mut d = Doc::default();
         d.write(0xE1, 62);
-        assert_eq!(d.scan_ticks(), 33 * SLOT_TICKS, "31 active + 2 refresh");
+        assert_eq!(
+            d.scan_ticks(),
+            34 * SLOT_TICKS,
+            "32 active + 2 refresh slots (datasheet)"
+        );
         d.write(0xE1, 2);
-        assert_eq!(d.scan_ticks(), 3 * SLOT_TICKS);
+        assert_eq!(d.scan_ticks(), 4 * SLOT_TICKS);
+        d.write(0xE1, 0);
+        assert_eq!(
+            d.scan_ticks(),
+            3 * SLOT_TICKS,
+            "one oscillator is always enabled"
+        );
         let mut d = Doc::default();
         d.write(0xE1, 0x3E);
         let hz = 14_318_182.0 / d.scan_ticks() as f64;
-        assert!((hz - 27_118.0).abs() < 100.0, "{hz}");
+        assert!((hz - 26_320.0).abs() < 100.0, "{hz}");
     }
 
     /// A free-running oscillator with a 256-byte table and its interrupt enabled is a timer: the
-    /// "Modulae" demo uses frequency `$00FA` with 30 oscillators enabled as its 53 Hz tick (measured
-    /// from the demo: 107 interrupts in 2 s). One wrap is 2^17 / 250 scans.
+    /// "Modulae" demo uses frequency `$00FA` with 31 oscillators enabled (register `$3C`) as its 51.7 Hz
+    /// tick (the recording of the real machine has a 2.8% slower tempo than the 53.3 Hz we first had). One wrap is 2^17 / 250 scans.
     #[test]
     fn a_free_running_oscillator_is_a_timer_at_the_expected_rate() {
         let table = vec![0x81u8; 256];
         let (mut doc, ram) = doc_with_table(&table, 0b0000_1000); // free-run, IE, running
         doc.write(0x00, 0xFA);
         doc.write(0x20, 0x00);
-        doc.write(0xE1, 0x3C); // 30 oscillators
+        doc.write(0xE1, 0x3C); // 31 oscillators
         assert_eq!(doc.read(0xE1) & 0x3E, 0x3C);
         let one_second = crate::machine::clock::MASTER_HZ as u64;
         let mut interrupts = 0;
@@ -547,9 +560,9 @@ mod tests {
                 interrupts += 1;
             }
         }
-        // 894,886 slots a second / 32 slots a scan / (2^17 / 250 scans a wrap) is 53.3 a second.
+        // 894,886 slots a second / 33 slots a scan / (2^17 / 250 scans a wrap) is 51.7 a second.
         assert!(
-            (52..=54).contains(&interrupts),
+            (51..=52).contains(&interrupts),
             "{interrupts} interrupts in a second"
         );
     }

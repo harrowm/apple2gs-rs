@@ -15,8 +15,17 @@ fn main() {
     } else {
         gs.insert_disk(std::path::Path::new(&disk), false).unwrap();
     }
+    // KEY_AT=seconds presses ESC then.
+    let key_at: Option<f64> = std::env::var("KEY_AT").ok().and_then(|v| v.parse().ok());
     let t0 = std::time::Instant::now();
-    gs.run_ticks((start * clock::MASTER_HZ) as u64);
+    if let Some(k) = key_at {
+        gs.run_ticks((k * clock::MASTER_HZ) as u64);
+        gs.hw.adb.key_down(27);
+        gs.run_ticks(clock::MASTER_HZ as u64 / 2);
+        gs.hw.adb.key_up();
+    }
+    let done = gs.hw.time as f64 / clock::MASTER_HZ;
+    gs.run_ticks(((start - done).max(0.0) * clock::MASTER_HZ) as u64);
     gs.take_audio();
     println!(
         "ran {start} s of emulated time in {:.2} s",

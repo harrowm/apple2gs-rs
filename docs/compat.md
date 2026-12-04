@@ -65,7 +65,13 @@ What the disk does, found by tracing it headless (no other emulator's source con
 - Timing: fast-RAM refresh now steals one fast cycle about every 3.5 us (Hardware Reference: about 8% for programs
   in RAM, none in ROM); the slow-clock synchronisation and the long first cycle of each line were already modelled.
   The demo still runs, music and visualiser included.
-- Still to do: listen to it (is the tempo/pitch right?), compare the effects' timing with real hardware (we have none
+- **Checked against a recording of the real machine** (an MP4 of Modulae on real hardware, kept in `disks/`, not
+  committed). Intro music: the pitch-class profile matches with zero transposition (C-sharp dominant, 69 Hz drone vs
+  the recording's 68.8 Hz). Tempo was first 2.8% fast; the cause was the DOC's oscillator count, which is the enable
+  register's bits 5:1 **plus one** (datasheet: 62 enables all 32, 34 slots), not bits 5:1. The demo's timer is then
+  33 slots / (2^17/250) = 51.7 Hz and the beat period matches the recording within 0.2% (1.084 s vs 1.082 s over four
+  beats). Stage 2 (ESC) plays other tracks than the segment I compared, so it is not yet checked.
+- Still to do: compare stage 2 track by track, compare the effects' timing with real hardware (we have none
   to hand), DMA/VGC bus stalls, the border.
 
 ### How the 3.5" drive was verified

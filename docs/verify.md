@@ -36,3 +36,4 @@ first byte as X, which is what `adb.rs` follows.
   the interleave (2:1) and tag bytes (zero) are assumptions the ROM accepts. Writing to the floppy is not modelled.
 - DOC `$E0` keeps the last interrupting oscillator number after it is read (bit 7 = IRQ line); inferred from what the Modulae demo's handler needs, not documented (`doc5503.rs::read_interrupt`).
 - Fast-RAM refresh: period 50 ticks and one fast cycle each are from the Hardware Reference's 3.5 us and about 8%; the phase against the video line is unknown (`memory.rs::charge_access`).
+- DOC oscillator count = `$E1` bits 5:1 plus one (reset value 0 = one oscillator): from the datasheet's "62 enables all 32" and confirmed by the tempo of a real-hardware recording of Modulae (`doc5503.rs::active`).
