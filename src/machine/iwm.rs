@@ -11,7 +11,10 @@
 //! | 1 | 0 | the handshake register: bit 7 write-ready, bit 6 no underrun |
 //!
 //! With Q7 and Q6 both set, a write goes to the mode register while the motor is off, or to the
-//! data register while it is on. This file holds just the register file; drives come in M5.
+//! data register while it is on. With `$C031` bit 6 set the lines drive the 3.5" drives in
+//! `drive35.rs`: the read shifter assembles bytes from the bit stream passing under the head.
+
+use super::drive35::{Disk35, Drive35};
 
 /// Ticks of the 14M clock for one bit cell: 4 us (Disk II speed), or 2 us in the mode register's fast mode.
 fn bit_cell_ticks(mode: u8) -> u64 {
@@ -19,7 +22,7 @@ fn bit_cell_ticks(mode: u8) -> u64 {
 }
 
 /// The eight state lines.
-#[derive(Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub struct Iwm {
     pub phases: [bool; 4],
     pub motor: bool,
@@ -31,8 +34,15 @@ pub struct Iwm {
     pub mode: u8,
     /// Data register (last byte written/read).
     pub data: u8,
-    /// `$C031`: bit 7 selects 3.5" drives, bit 6 is the 3.5" head select.
+    /// `$C031`: bit 6 selects the 3.5" drives (else 5.25"), bit 7 is the SEL control line.
     pub disk_reg: u8,
+    /// The two 3.5" drives.
+    pub drives: [Drive35; 2],
+    /// Read shifter: the bits shifted in so far, and the bit cell it has been run up to.
+    shift: u8,
+    read_bit: u64,
+    /// A completed byte waits in the data register (bit 7 set) until it is read.
+    latch: u8,
     /// Write shifter: time the byte being shifted out completes.
     shifter_done: u64,
     /// A byte is waiting in the data register behind the one being shifted.
@@ -49,7 +59,15 @@ impl Iwm {
         self.advance(now);
         let on = n & 1 != 0;
         match n >> 1 {
-            p @ 0..=3 => self.phases[p as usize] = on,
+            p @ 0..=3 => {
+                let rising = on && !self.phases[p as usize];
+                self.phases[p as usize] = on;
+                if p == 3 && rising && self.three_five() && self.motor {
+                    let function = self.function();
+                    let drive = self.drive2 as usize;
+                    self.drives[drive].control(function, now);
+                }
+            }
             4 => self.motor = on,
             5 => self.drive2 = on,
             6 => self.q6 = on,
@@ -62,7 +80,7 @@ impl Iwm {
                 }
             }
         }
-        self.read()
+        self.read(now)
     }
 
     /// Let the write shifter run up to `now`: when a byte finishes, the waiting one starts, or
@@ -78,10 +96,72 @@ impl Iwm {
         }
     }
 
-    fn read(&self) -> u8 {
+    /// Are the 3.5" drives the ones selected (`$C031` bit 6)?
+    fn three_five(&self) -> bool {
+        self.disk_reg & 0x40 != 0
+    }
+
+    /// The drive function chosen by the control lines: `CA1 CA0 SEL CA2`.
+    fn function(&self) -> u8 {
+        let [ca0, ca1, ca2, _] = self.phases;
+        (ca1 as u8) << 3 | (ca0 as u8) << 2 | ((self.disk_reg >> 7) << 1) | ca2 as u8
+    }
+
+    /// Put a 3.5" disk image (400K or 800K) in drive `n` (0 or 1). Returns false if the size is wrong.
+    pub fn insert35(&mut self, n: usize, data: Vec<u8>) -> bool {
+        match Disk35::new(data) {
+            Some(d) => {
+                self.drives[n & 1].insert(d);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Does either 3.5" drive hold a disk? (Then the ROM's own driver is used rather than a hook.)
+    pub fn has_disk35(&self) -> bool {
+        self.drives.iter().any(|d| d.disk.is_some())
+    }
+
+    /// Run the read shifter up to `now`, shifting in the bits that passed under the head.
+    fn run_reader(&mut self, now: u64) {
+        let d = self.drive2 as usize;
+        if !(self.three_five() && self.motor && self.drives[d].is_spinning()) {
+            return;
+        }
+        let drive = &mut self.drives[d];
+        let at = drive.bit_number(now);
+        let len = drive.track_bits().len() as u64;
+        if len == 0 {
+            return;
+        }
+        // After a long gap just resynchronise: nothing could be read anyway.
+        if at.saturating_sub(self.read_bit) > 2 * len {
+            self.read_bit = at;
+            self.shift = 0;
+        }
+        let bits = drive.track_bits();
+        while self.read_bit < at {
+            let bit = bits[(self.read_bit % len) as usize];
+            self.read_bit += 1;
+            self.shift = self.shift << 1 | bit as u8;
+            if self.shift & 0x80 != 0 {
+                self.latch = self.shift;
+                self.shift = 0;
+            }
+        }
+    }
+
+    fn read(&mut self, now: u64) -> u8 {
+        self.run_reader(now);
         match (self.q7, self.q6) {
-            (false, false) => 0x00,
-            (false, true) => self.status(),
+            (false, false) => {
+                // In latch mode the byte stays until read; reading it clears the valid bit.
+                let v = self.latch;
+                self.latch = 0;
+                v
+            }
+            (false, true) => self.status(now),
             (true, false) => self.handshake(),
             (true, true) => 0x00,
         }
@@ -94,8 +174,14 @@ impl Iwm {
     }
 
     /// The status register: sense line (no drive: high), motor, mode.
-    fn status(&self) -> u8 {
-        0x80 | (self.motor as u8) << 5 | self.mode & 0x1F
+    fn status(&mut self, now: u64) -> u8 {
+        let sense = if self.three_five() && self.motor {
+            let function = self.function();
+            self.drives[self.drive2 as usize].status(function, now)
+        } else {
+            true
+        };
+        (sense as u8) << 7 | (self.motor as u8) << 5 | self.mode & 0x1F
     }
 
     /// A write to `$C0E0 + n`.
@@ -130,8 +216,8 @@ mod tests {
         iwm.access(0xD, 0); // Q6 on (address $C0ED)
         iwm.write(0xF, 0x0F, 0); // Q7 on, write value: motor off, so it is the mode register
         iwm.access(0xE, 0); // Q7 off: status register
-        assert_eq!(iwm.read() & 0x1F, 0x0F);
-        assert_eq!(iwm.read() & 0x20, 0, "motor is off");
+        assert_eq!(iwm.read(0) & 0x1F, 0x0F);
+        assert_eq!(iwm.read(0) & 0x20, 0, "motor is off");
     }
 
     #[test]
@@ -139,9 +225,9 @@ mod tests {
         let mut iwm = Iwm::default();
         iwm.access(0xD, 0);
         iwm.access(0x9, 0);
-        assert_ne!(iwm.read() & 0x20, 0);
+        assert_ne!(iwm.read(0) & 0x20, 0);
         iwm.access(0x8, 0);
-        assert_eq!(iwm.read() & 0x20, 0);
+        assert_eq!(iwm.read(0) & 0x20, 0);
     }
 
     /// Put the IWM in write mode with the motor on.
@@ -158,12 +244,12 @@ mod tests {
         let mut iwm = writing_iwm();
         iwm.write(0xD, 0xFF, 100); // load the data register (Q6 stays on)
         iwm.access(0xC, 100); // Q6 off: read the handshake
-        assert_eq!(iwm.read() & 0xC0, 0xC0, "ready for more, no underrun");
+        assert_eq!(iwm.read(0) & 0xC0, 0xC0, "ready for more, no underrun");
         let t = 100 + 8 * 57;
         iwm.access(0xC, t - 1);
-        assert_ne!(iwm.read() & 0x40, 0);
+        assert_ne!(iwm.read(0) & 0x40, 0);
         iwm.access(0xC, t);
-        assert_eq!(iwm.read() & 0x40, 0, "the shifter ran dry");
+        assert_eq!(iwm.read(0) & 0x40, 0, "the shifter ran dry");
     }
 
     #[test]
@@ -172,15 +258,58 @@ mod tests {
         iwm.write(0xD, 1, 0);
         iwm.write(0xD, 2, 10);
         iwm.access(0xC, 10);
-        assert_eq!(iwm.read() & 0x80, 0, "data register full");
+        assert_eq!(iwm.read(0) & 0x80, 0, "data register full");
         iwm.access(0xC, 8 * 57);
         assert_ne!(
-            iwm.read() & 0x80,
+            iwm.read(0) & 0x80,
             0,
             "the second byte moved into the shifter"
         );
-        assert_ne!(iwm.read() & 0x40, 0);
+        assert_ne!(iwm.read(0) & 0x40, 0);
         iwm.access(0xC, 16 * 57);
-        assert_eq!(iwm.read() & 0x40, 0);
+        assert_eq!(iwm.read(0) & 0x40, 0);
+    }
+
+    /// Touch a state line by its `$C0E0 + n` offset at time `t`.
+    fn touch(iwm: &mut Iwm, n: u8, t: u64) -> u8 {
+        iwm.access(n, t)
+    }
+
+    #[test]
+    fn a_3_5_inch_drive_hands_the_program_the_disk_bytes() {
+        let mut iwm = Iwm::default();
+        let image: Vec<u8> = (0..819_200usize).map(|i| (i / 512) as u8).collect();
+        assert!(iwm.insert35(0, image));
+        assert!(!iwm.insert35(1, vec![0; 100]), "not a disk size");
+        iwm.disk_reg = 0x40; // 3.5" drives
+        touch(&mut iwm, 0x9, 0); // enable (motor line) on
+        // Spin the motor: function $08 = CA1 on, rest off; strobe LSTRB.
+        touch(&mut iwm, 0x3, 0); // CA1 on
+        touch(&mut iwm, 0x0, 0); // CA0 off
+        touch(&mut iwm, 0x4, 0); // CA2 off
+        touch(&mut iwm, 0x7, 10); // LSTRB on: control
+        touch(&mut iwm, 0x6, 10);
+        // Status $08 (motor): the sense bit is 0 when the spindle runs.
+        touch(&mut iwm, 0xD, 20); // Q6 on, Q7 off: status
+        assert_eq!(iwm.read(20) & 0x80, 0, "motor spinning reads 0");
+        // Read mode, then collect disk bytes for a while.
+        touch(&mut iwm, 0xC, 30);
+        let mut bytes = Vec::new();
+        let mut t = 30;
+        while t < 30 + 14_318_182 / 20 {
+            t += 40;
+            let v = iwm.access(0xC, t);
+            if v & 0x80 != 0 {
+                bytes.push(v);
+            }
+        }
+        assert!(
+            bytes.windows(3).any(|w| w == [0xD5, 0xAA, 0x96]),
+            "an address mark went by"
+        );
+        assert!(
+            bytes.windows(3).any(|w| w == [0xD5, 0xAA, 0xAD]),
+            "a data mark went by"
+        );
     }
 }

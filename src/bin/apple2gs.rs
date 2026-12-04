@@ -295,6 +295,27 @@ impl App {
                     });
                 });
                 ui.menu_button("Disk", |ui| {
+                    if ui
+                        .button("Insert 3.5\" floppy (read-only)...")
+                        .on_hover_text(
+                            "Real drive: the ROM's own driver reads it. Reset to boot it.",
+                        )
+                        .clicked()
+                    {
+                        if let Some(path) = rfd::FileDialog::new()
+                            .add_filter("Floppy images", &["po", "2mg", "2img", "dsk"])
+                            .pick_file()
+                        {
+                            self.status = match self.gs.insert_disk35(&path) {
+                                Ok(()) => format!(
+                                    "Floppy in the 3.5\" drive (Reset to boot): {}",
+                                    path.display()
+                                ),
+                                Err(e) => format!("{}: {e}", path.display()),
+                            };
+                        }
+                        ui.close();
+                    }
                     if ui.button("Insert disk images...").clicked() {
                         // Several can be selected at once; each becomes the next unit, in the
                         // order chosen. GS/OS only looks for devices at start-up, so Reset after.
@@ -758,10 +779,12 @@ impl eframe::App for App {
     }
 }
 
-const USAGE: &str = "Usage: apple2gs ROM.bin [DISK_IMAGE...]
+const USAGE: &str = "Usage: apple2gs ROM.bin [--floppy FLOPPY_IMAGE] [DISK_IMAGE...]
 
   ROM.bin      the Apple IIGS ROM 03 image (256 KB), e.g. roms/ROM3.bin
   DISK_IMAGE   .po, .hdv, .2mg or .2img images; the first is the boot disk
+  --floppy F   put an 800K/400K image in the built-in 3.5\" drive (read-only), so the ROM's own
+               disk driver reads it: for demos and games that load raw tracks
 
   -h, --help      show this help
   -V, --version   show the version";
@@ -769,8 +792,13 @@ const USAGE: &str = "Usage: apple2gs ROM.bin [DISK_IMAGE...]
 /// Handle `--help`, `--version` and unknown options before any window is opened. Returns the exit
 /// status if the program should stop.
 fn command_line_exit(args: &[String]) -> Option<i32> {
+    let mut skip_value = false;
     for a in args {
+        if std::mem::take(&mut skip_value) {
+            continue;
+        }
         match a.as_str() {
+            "--floppy" => skip_value = true,
             "-h" | "--help" => {
                 println!("{USAGE}");
                 return Some(0);
@@ -809,8 +837,16 @@ fn main() -> eframe::Result<()> {
     let (settings, settings_problem) = Settings::load();
     let mut gs = Gs::new(rom.clone(), settings.ram_kb)
         .unwrap_or_else(|_| Gs::new(rom, 1024).expect("ROM size"));
-    for path in args {
-        if let Err(e) = gs.insert_disk(std::path::Path::new(&path), true) {
+    while let Some(path) = args.next() {
+        if path == "--floppy" {
+            let Some(file) = args.next() else {
+                eprintln!("apple2gs: --floppy needs a file\n\n{USAGE}");
+                std::process::exit(2);
+            };
+            if let Err(e) = gs.insert_disk35(std::path::Path::new(&file)) {
+                eprintln!("{file}: {e}");
+            }
+        } else if let Err(e) = gs.insert_disk(std::path::Path::new(&path), true) {
             eprintln!("{path}: {e:?}");
         }
     }

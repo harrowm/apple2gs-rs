@@ -136,3 +136,10 @@ emulator, a crash loses nothing the OS had accepted, and the earlier "flush ever
 the whole 32 MB image, is gone. If the file cannot be written the guest gets an I/O error and memory is left
 unchanged. Restoring a save state writes the restored images out in full, since they replace what the files
 held. Reads never touch the file.
+
+## D22. The 3.5" drive is emulated at bit level; the slot-5 firmware hook is off while a floppy is in it
+The IWM reads bits from a track stream built from the block image (`gcr35.rs`), at 2 us a bit, with the drive's
+protocol (CA0-CA2 + SEL select a function, LSTRB strobes a control function, the sense line returns status) in
+`drive35.rs`. Reasons: demos like Modulae call the ROM's 3.5" driver and read its workspace, and only the real
+driver can fill that in. Disks given as SmartPort units (hard disks, the Installer set) still use the firmware-level
+slot-7 device, so GS/OS installs are fast. A floppy in the IWM is read-only for now (write protect reads as locked).

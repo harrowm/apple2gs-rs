@@ -13,7 +13,11 @@ fn main() {
         .and_then(|v| v.parse().ok())
         .unwrap_or(1024);
     let mut gs = Gs::new(rom, kb).unwrap();
-    gs.insert_disk(std::path::Path::new(&disk), false).unwrap();
+    if std::env::var("DRIVE35").is_ok() {
+        gs.insert_disk35(std::path::Path::new(&disk)).unwrap();
+    } else {
+        gs.insert_disk(std::path::Path::new(&disk), false).unwrap();
+    }
     if let Ok(extra) = std::env::var("EXTRA") {
         gs.insert_disk(std::path::Path::new(&extra), true).unwrap();
     }
@@ -58,6 +62,11 @@ fn main() {
             gs.hw.video_mode(),
             gs.hw.unknown_io.iter().take(8).collect::<Vec<_>>()
         );
+        if std::env::var("TEXT").is_ok() && s % 5 == 0 {
+            for l in gs.hw.text_page1() {
+                println!("| {}", l.trim_end());
+            }
+        }
         let step: u64 = std::env::var("STEP")
             .ok()
             .and_then(|v| v.parse().ok())

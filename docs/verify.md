@@ -30,3 +30,7 @@ first byte as X, which is what `adb.rs` follows.
 
 - Slot-5 SmartPort entries at `$C50A`/`$C50D`: taken from `$C5FF = $0A` in ROM 03 and the demo's calls; the
   routine at `$C50A` does `SEC; BCS`, so it is the ProDOS entry and `$C50D` (after a `CLC`) the SmartPort one. *(verify)*
+
+- 3.5" drive (`drive35.rs`, `gcr35.rs`): the tachometer's 60 pulses a revolution, 12 ms step time, spin-up delay and
+  the exact gap lengths are chosen to satisfy the ROM driver, not measured; status `$0B` ("ready") is a guess;
+  the interleave (2:1) and tag bytes (zero) are assumptions the ROM accepts. Writing to the floppy is not modelled.

@@ -8,7 +8,9 @@ pub mod adb;
 pub mod clock;
 pub mod debug;
 pub mod doc5503;
+pub mod drive35;
 mod font;
+pub mod gcr35;
 pub mod interrupts;
 mod io;
 pub mod iwm;
@@ -114,6 +116,19 @@ impl Gs {
         self.hw.smartport.load(path, writable)
     }
 
+    /// Put a 400K/800K block image in 3.5" drive 1 of the IWM (read-only for now), so the ROM's own
+    /// driver reads it. Call before reset.
+    pub fn insert_disk35(&mut self, path: &std::path::Path) -> Result<(), String> {
+        let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+        let data = smartport::parse_image(bytes).map_err(|e| format!("{e:?}"))?;
+        let len = data.len();
+        if self.hw.iwm.insert35(0, data) {
+            Ok(())
+        } else {
+            Err(format!("{len} bytes is not a 400K or 800K disk"))
+        }
+    }
+
     /// Is the CPU about to execute a ProDOS or SmartPort entry point that we answer? Slot 7 is our
     /// own firmware page; slot 5 is the ROM's built-in 3.5" firmware, whose entries we take over
     /// before the ROM code can reach the IWM (which is not emulated).
@@ -131,7 +146,8 @@ impl Gs {
             _ => return None,
         };
         let present = if slot5 {
-            matches!(target, memory::Target::Rom { .. })
+            // With a real 3.5" disk in the IWM the ROM's own driver does the work.
+            !self.hw.iwm.has_disk35() && matches!(target, memory::Target::Rom { .. })
         } else {
             matches!(target, memory::Target::CardRom(_))
         };
