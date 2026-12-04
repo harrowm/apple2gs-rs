@@ -157,3 +157,9 @@ word (`$2672`), which passes. After that the test shows its keyboard layout scre
 If you have a dump of your own machine's micro ROM (4096 bytes from `$1000`, or 3072 from `$1400`), put it beside the ROM as
 `roms/adbrom.bin` and the emulator serves that instead (never committed). Found by tracing the diagnostic and disassembling
 the ROM.
+
+Memory Expansion Card Test (Choose Tests > RAM Tests > b): it looks for RAM in banks `$10` and up (ROM 03's own 1 MB is below),
+so the Memory menu must be set to a card size: 1.25 MB (256 KB card), 1.5 MB (512 KB) or 2 MB (1 MB). At the stock 1 MB it says
+the card was not detected and fails (as a machine without one would); at 4 MB or 5 MB it says "wrong amount of RAM" (it only
+accepts 256K, 512K or 1024K cards). With a valid size it tests each bank and finishes ("Testing finished"): about 30 s emulated
+for 4 banks, a few minutes for 16. No emulator change was needed.
