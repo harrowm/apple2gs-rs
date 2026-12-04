@@ -115,9 +115,15 @@ impl Hw {
             0x33 => self.clock_data = value,
             0x34 => {
                 self.border = value & 0x7F;
+                // Bit 5 stays set while the chip is selected: the ROM sends every byte of a
+                // transaction with $A0 (or $E0 to read) and ends it by writing $00. *(verify)*
+                let selected = value & 0x20 != 0;
                 if value & 0x80 != 0 {
-                    let (read, last) = (value & 0x40 != 0, value & 0x20 != 0);
-                    self.rtc.transfer(&mut self.clock_data, read, last);
+                    self.rtc.advance(self.time);
+                    let read = value & 0x40 != 0;
+                    self.rtc.transfer(&mut self.clock_data, read, !selected);
+                } else if !selected {
+                    self.rtc.end_transaction();
                 }
             }
             0x35 => self.shadow.0 = value,
@@ -285,7 +291,7 @@ mod tests {
         let mut h = hw();
         // Start a write of RAM location 5 (command bytes are clocked through $C033), then read it.
         h.io_write(0xC033, 0x00);
-        h.io_write(0xC034, 0x80 | 0x20); // start a transfer, last byte, write
+        h.io_write(0xC034, 0x80 | 0x20); // start a transfer, chip selected, write
         let _ = h.io_read(0xC034);
         assert_eq!(h.io_read(0xC034) & 0x80, 0, "transfers complete at once");
     }
@@ -379,5 +385,28 @@ mod tests {
         h.io_read(0xC070);
         h.time += 50_000;
         assert_eq!(h.io_read(0xC064) & 0x80, 0, "timed out");
+    }
+
+    /// One transfer as the ROM does it: data to `$C033`, then `$A0` (or `$E0` to read) to `$C034`.
+    fn clock_byte(h: &mut Hw, data: u8, read: bool) -> u8 {
+        h.io_write(0xC033, data);
+        h.io_write(0xC034, if read { 0xE0 } else { 0xA0 });
+        h.io_read(0xC033)
+    }
+
+    #[test]
+    fn a_bram_byte_written_with_the_roms_sequence_reads_back() {
+        let mut h = hw();
+        // Write BRAM address $15: command $38 | high bits, address byte, data; then deselect.
+        clock_byte(&mut h, 0x38, false);
+        clock_byte(&mut h, 0x15 << 2, false);
+        clock_byte(&mut h, 0x6B, false);
+        h.io_write(0xC034, 0x00);
+        // Read it back.
+        clock_byte(&mut h, 0x38 | 0x80, false);
+        clock_byte(&mut h, 0x15 << 2, false);
+        assert_eq!(clock_byte(&mut h, 0, true), 0x6B);
+        h.io_write(0xC034, 0x00);
+        assert_eq!(h.rtc.bram[0x15], 0x6B);
     }
 }

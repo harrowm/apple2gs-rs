@@ -50,6 +50,8 @@ pub struct Rtc {
     write_protect: bool,
     test: u8,
     state: State,
+    /// Machine time (14M ticks) up to which `seconds` is current.
+    counted_to: u64,
 }
 
 impl Default for Rtc {
@@ -60,6 +62,7 @@ impl Default for Rtc {
             write_protect: false,
             test: 0,
             state: State::Idle,
+            counted_to: 0,
         }
     }
 }
@@ -74,8 +77,28 @@ impl Rtc {
         self.seconds = (unix + 2_082_844_800) as u32;
     }
 
+    #[cfg(test)]
+    fn state_name(&self) -> String {
+        format!("{:?}", self.state)
+    }
+
+    /// Let the seconds counter catch up with machine time `now` (14M ticks): one count per second.
+    pub fn advance(&mut self, now: u64) {
+        let per_second = super::clock::MASTER_HZ as u64;
+        let whole = now.saturating_sub(self.counted_to) / per_second;
+        if whole > 0 {
+            self.seconds = self.seconds.wrapping_add(whole as u32);
+            self.counted_to += whole * per_second;
+        }
+    }
+
+    /// The chip is deselected: whatever transaction was under way is over.
+    pub fn end_transaction(&mut self) {
+        self.state = State::Idle;
+    }
+
     /// One byte transfer. `data` is the Data register. `read` is the Control register's
-    /// read/write bit; `last` is its last-byte bit, which ends the transaction.
+    /// read/write bit; `last` ends the transaction after this byte.
     pub fn transfer(&mut self, data: &mut u8, read: bool, last: bool) {
         self.state = match self.state {
             State::Idle => self.command(*data),
@@ -113,11 +136,13 @@ impl Rtc {
                 what: Register::Bram((c >> 2) & 0xF),
             },
             0x38..=0x3F => State::NeedAddress { read, high: c & 7 },
-            0x30 => State::NeedData {
+            // The low two bits of a command are not part of the register number: the diagnostic
+            // disk writes the test register with $31 and the write-protect register with $37. *(verify)*
+            0x30..=0x33 => State::NeedData {
                 read,
                 what: Register::Test,
             },
-            0x34 => State::NeedData {
+            0x34..=0x37 => State::NeedData {
                 read,
                 what: Register::WriteProtect,
             },
@@ -264,5 +289,28 @@ mod tests {
             "seconds since 1904: {}",
             rtc.seconds
         );
+    }
+
+    #[test]
+    fn the_low_two_command_bits_do_not_change_the_register() {
+        for (cmd, reg) in [(0x30u8, 0x31u8), (0x31, 0x32), (0x35, 0x36), (0x37, 0x34)] {
+            let (mut a, mut b) = (Rtc::default(), Rtc::default());
+            let (mut d, mut e) = (cmd | 0x80, reg | 0x80);
+            a.transfer(&mut d, true, false);
+            b.transfer(&mut e, true, false);
+            assert_eq!(a.state_name(), b.state_name(), "{cmd:02X} and {reg:02X}");
+        }
+    }
+
+    #[test]
+    fn the_seconds_counter_runs_with_machine_time() {
+        let mut rtc = Rtc::default();
+        let second = super::super::clock::MASTER_HZ as u64;
+        rtc.advance(second / 2);
+        assert_eq!(rtc.seconds, 0);
+        rtc.advance(second + 5);
+        assert_eq!(rtc.seconds, 1);
+        rtc.advance(second * 11 + 5);
+        assert_eq!(rtc.seconds, 11, "ten more whole seconds");
     }
 }

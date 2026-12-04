@@ -34,6 +34,8 @@ pub struct Adb {
     enables: u8,
     /// Keyboard data register: bit 7 is the strobe.
     key: u8,
+    /// Keys typed before the program read the previous one; each appears when the strobe is cleared.
+    typed_ahead: VecDeque<u8>,
     /// Modifier register.
     pub modifiers: u8,
     /// Is a key currently held (the "any key down" flag)?
@@ -75,9 +77,14 @@ fn command_shape(cmd: u8) -> Option<(usize, &'static [u8])> {
 
 impl Adb {
     /// A key press arrives from the host keyboard: `ascii` as the Apple II keyboard register sees it.
+    /// A key typed while the previous one is still unread waits its turn instead of replacing it.
     pub fn key_down(&mut self, ascii: u8) {
-        self.key = ascii | 0x80;
         self.any_key_down = true;
+        if self.key & 0x80 == 0 {
+            self.key = ascii | 0x80;
+        } else if self.typed_ahead.len() < 32 {
+            self.typed_ahead.push_back(ascii | 0x80);
+        }
     }
 
     pub fn key_up(&mut self) {
@@ -93,6 +100,9 @@ impl Adb {
     pub fn clear_strobe(&mut self) -> u8 {
         let v = (self.any_key_down as u8) << 7 | self.key & 0x7F;
         self.key &= 0x7F;
+        if let Some(next) = self.typed_ahead.pop_front() {
+            self.key = next;
+        }
         v
     }
 
@@ -366,5 +376,25 @@ mod tests {
         adb.write_data(0x0F);
         adb.write_data(0x41);
         assert_eq!(adb.read_key(), 0xC1);
+    }
+
+    #[test]
+    fn keys_typed_ahead_are_delivered_in_order_as_the_strobe_is_cleared() {
+        let mut adb = Adb::default();
+        for k in *b"abc" {
+            adb.key_down(k);
+        }
+        assert_eq!(adb.read_key(), 0xE1, "the first key waits at the register");
+        adb.clear_strobe();
+        assert_eq!(adb.read_key(), 0xE2);
+        adb.clear_strobe();
+        assert_eq!(adb.read_key(), 0xE3);
+        adb.clear_strobe();
+        assert_eq!(adb.read_key(), 0x63, "nothing left: strobe clear");
+        // The queue is bounded, so a stuck key cannot grow it without limit.
+        for _ in 0..100 {
+            adb.key_down(b'x');
+        }
+        assert!(adb.typed_ahead.len() <= 32);
     }
 }

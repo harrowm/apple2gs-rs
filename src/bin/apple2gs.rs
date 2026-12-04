@@ -672,8 +672,13 @@ impl eframe::App for App {
             ctx.layer_id_at(p)
                 .is_some_and(|l| l.order != egui::Order::Background)
         }) || ctx.any_popup_open();
+        let mut typed = false;
         ctx.input(|i| {
             for e in &i.events {
+                typed |= matches!(
+                    e,
+                    egui::Event::Text(_) | egui::Event::Key { pressed: true, .. }
+                );
                 match e {
                     egui::Event::Text(t) => {
                         for b in t.bytes().filter(u8::is_ascii) {
@@ -717,6 +722,11 @@ impl eframe::App for App {
                     } if !self.joystick => self.gs.hw.adb.key_down(0x0A),
                     _ => {}
                 }
+            }
+            // The any-key-down flag follows the physical keys. A key pressed and released inside one
+            // frame still shows as down for that frame, so the program sees it.
+            if !typed && i.keys_down.is_empty() {
+                self.gs.hw.adb.key_up();
             }
             let gp = &mut self.gs.hw.gameport;
             gp.connected = self.joystick;
@@ -921,6 +931,7 @@ fn main() -> eframe::Result<()> {
     let mut gs = Gs::new(rom.clone(), settings.ram_kb)
         .unwrap_or_else(|_| Gs::new(rom, 1024).expect("ROM size"));
     gs.hw.ntsc = settings.ntsc;
+    gs.hw.rtc.set_from_host();
     let mut floppy_name = None;
     let mut floppy525_names: [Option<String>; 2] = [None, None];
     while let Some(path) = args.next() {
