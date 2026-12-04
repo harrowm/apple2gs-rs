@@ -512,4 +512,33 @@ mod tests {
         let hz = 14_318_182.0 / d.scan_ticks() as f64;
         assert!((hz - 27_118.0).abs() < 100.0, "{hz}");
     }
+
+    /// A free-running oscillator with a 256-byte table and its interrupt enabled is a timer: the
+    /// "Modulae" demo uses frequency `$00FA` with 30 oscillators enabled as its 53 Hz tick (measured
+    /// from the demo: 107 interrupts in 2 s). One wrap is 2^17 / 250 scans.
+    #[test]
+    fn a_free_running_oscillator_is_a_timer_at_the_expected_rate() {
+        let table = vec![0x81u8; 256];
+        let (mut doc, ram) = doc_with_table(&table, 0b0000_1000); // free-run, IE, running
+        doc.write(0x00, 0xFA);
+        doc.write(0x20, 0x00);
+        doc.write(0xE1, 0x3C); // 30 oscillators
+        assert_eq!(doc.read(0xE1) & 0x3E, 0x3C);
+        let one_second = crate::machine::clock::MASTER_HZ as u64;
+        let mut interrupts = 0;
+        let mut t = 0;
+        while t < one_second {
+            t += 20_000;
+            doc.advance(t, &ram);
+            while doc.irq() {
+                assert_eq!(doc.read(0xE0), 0x41, "oscillator 0, bit 6 set, bit 7 clear");
+                interrupts += 1;
+            }
+        }
+        // 894,886 slots a second / 32 slots a scan / (2^17 / 250 scans a wrap) is 53.3 a second.
+        assert!(
+            (52..=54).contains(&interrupts),
+            "{interrupts} interrupts in a second"
+        );
+    }
 }

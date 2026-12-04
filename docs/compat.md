@@ -51,7 +51,14 @@ What the disk does, found by tracing it headless (no other emulator's source con
 - Super Hi-Res is drawn as the beam passes (`video.rs`, `raster_to`), so mid-frame palette/SCB changes and
   mid-line palette writes show where the real machine shows them. With that the demo's globe and spinning letters
   draw. The other video modes are still drawn a frame at a time.
-- Still to do: DOC checks against the demo's music, cycle-exact timing.
+- DOC (checked by tracing the demo's sound-chip traffic): it loads about 60 KB of samples into DOC RAM during the
+  disk phase, runs oscillator 0 as a **53 Hz timer** (free-run, interrupt enabled, frequency `$00FA`, 30 oscillators
+  enabled: 894,886 slots/s / 32 / (2^17/250) = 53.3 Hz, and the demo's measured 107 interrupts in 2 s agrees), and
+  its handler acknowledges each interrupt through `$E0` (reads `$41`) and reads oscillator 31's control. That
+  matches the datasheet model (unit test added). **No music has played yet**, up to 3 minutes in, with or without a
+  key press: after the first seconds only that timer runs and one one-shot voice is parked. Whether the music
+  starts later in the demo or something we do not emulate is stopping the music player is open.
+- Still to do: find out why the music player never programs a voice; cycle-exact timing.
 
 ### How the 3.5" drive was verified
 No sector was written from memory: the ROM's own driver is the oracle. It rejected our first tracks until (1) the

@@ -8,7 +8,11 @@ fn main() {
     let disk = a.next().unwrap();
     let secs: f64 = a.next().unwrap().parse().unwrap();
     let mut gs = Gs::new(rom, 1024).unwrap();
-    gs.insert_disk(std::path::Path::new(&disk), false).unwrap();
+    if std::env::var("DRIVE35").is_ok() {
+        gs.insert_disk35(std::path::Path::new(&disk)).unwrap();
+    } else {
+        gs.insert_disk(std::path::Path::new(&disk), false).unwrap();
+    }
     gs.run_ticks((secs * clock::MASTER_HZ) as u64);
     for round in 0..4 {
         println!(
@@ -20,7 +24,7 @@ fn main() {
         for n in 0..32u8 {
             let d = &mut gs.hw.sound.doc;
             let c = d.read(0xA0 + n);
-            if c & 1 == 0 {
+            if c & 1 == 0 || std::env::var("ALL").is_ok() {
                 println!(
                     "osc {n:2}: freq={:02X}{:02X} vol={:02X} ptr={:02X} ctl={c:02X} size/res={:02X} data={:02X}",
                     d.read(0x20 + n),

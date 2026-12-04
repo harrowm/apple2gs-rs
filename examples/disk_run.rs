@@ -42,7 +42,24 @@ fn main() {
             )
         })
         .collect();
+    // KEYS="t:ascii;..." presses a key at second t (released a second later).
+    let keys: Vec<(u64, u8)> = std::env::var("KEYS")
+        .unwrap_or_default()
+        .split(';')
+        .filter(|e| !e.is_empty())
+        .map(|e| {
+            let (t, k) = e.split_once(':').unwrap();
+            (t.parse().unwrap(), k.parse().unwrap())
+        })
+        .collect();
     for s in 1..=secs {
+        for &(t, k) in &keys {
+            if t == s {
+                gs.hw.adb.key_down(k);
+            } else if t + 1 == s {
+                gs.hw.adb.key_up();
+            }
+        }
         for &(t, dx, dy, down) in &script {
             if t == s {
                 gs.hw.adb.mouse_move(dx, dy);
