@@ -55,3 +55,7 @@ first byte as X, which is what `adb.rs` follows.
 - DOC `$E0` read discards an event held for an oscillator whose interrupt is disabled (the ROM's sound test flushes with 35 reads); inferred from that test, not documented (`doc5503.rs::read_interrupt`).
 - The Mega II text font: the `charrom.bin` option (D11b) is cut from the Dealer Diagnostics' English picture, so the glyph cell offsets (7x8, column 0 = bit 6) are inferred from how that test lays out its screen; MouseText order $40-$5F is assumed to follow the picture left to right.
 - SCC local loopback: a byte comes back after 10 baud-generator cycles (the x16 clock-mode divide is ignored), because the ROM's test waits only about 3 ms. PCLK is taken as a quarter of the master clock (`scc.rs`).
+
+- 3.5" writes: the IWM write shifter timing (29 ticks a byte in fast mode) against the drive's 28.636-tick bit cell, and the
+  rule that back-to-back bytes follow each other on the track; erase-head behaviour. Only checked against the ROM driver's
+  one-block write and the Dealer Diagnostics Disk Port Test.

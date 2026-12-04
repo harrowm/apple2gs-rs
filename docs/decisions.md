@@ -151,7 +151,16 @@ The IWM reads bits from a track stream built from the block image (`gcr35.rs`), 
 protocol (CA0-CA2 + SEL select a function, LSTRB strobes a control function, the sense line returns status) in
 `drive35.rs`. Reasons: demos like Modulae call the ROM's 3.5" driver and read its workspace, and only the real
 driver can fill that in. Disks given as SmartPort units (hard disks, the Installer set) still use the firmware-level
-slot-7 device, so GS/OS installs are fast. A floppy in the IWM is read-only for now (write protect reads as locked).
+slot-7 device, so GS/OS installs are fast. (Writes were added later: see D22.)
+
+**3.5" writes.** The IWM write shifter hands each finished byte to the selected drive, which lays its 8 bit cells on the
+cached track (bytes in one write follow each other, since the IWM's 29-tick byte clock and the drive's 28.636-tick bit clock
+differ slightly). Leaving write mode, stepping, changing side, stopping the spindle or ejecting decodes the track
+(`gcr35::decode_track`: address and data fields, all checksums) and copies the changed sectors into the image; `Gs` writes
+those blocks straight to the file, like SmartPort units (D21), and keeps the power-cycle copy in step. A file that cannot be
+opened for writing makes the disk write-protected (the sense line reads it). Only 3.5" drive 1 has a file; drive 2 is memory
+only. Sectors are accepted in any order and any gap layout, so ROM-formatted tracks work. Erase-head and mid-gap behaviour
+are not modelled *(verify)*. 5.25" writes are not implemented.
 
 ## D23. Super Hi-Res is rendered as the beam passes; other modes are still per frame
 `Hw::raster_to` draws the SHR pixels the beam has crossed, from memory as it is at that moment. It runs after every
