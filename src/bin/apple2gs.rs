@@ -803,7 +803,7 @@ impl eframe::App for App {
         }
         // Crisp pixels at whole-number scales; smooth (bilinear) otherwise, where nearest-neighbour
         // shows moire in dithered patterns such as the Tour's blue-and-white backgrounds.
-        let filter = if self.integer_scaling {
+        let filter = if self.integer_scaling && self.display_scale.fract() < 0.01 {
             egui::TextureOptions::NEAREST
         } else {
             egui::TextureOptions::LINEAR
@@ -837,7 +837,11 @@ impl eframe::App for App {
                 self.chrome = ctx.content_rect().size() - avail;
                 let mut scale = (avail.x / video::WIDTH as f32).min(avail.y / video::HEIGHT as f32);
                 if self.integer_scaling {
-                    scale = scale.floor().max(1.0);
+                    // Whole steps, except between 1.5x and 2x: a screen too short for a 2x window
+                    // would otherwise drop to 1x, so there the picture fills the space instead.
+                    if !(1.5..2.0).contains(&scale) {
+                        scale = scale.floor().max(1.0);
+                    }
                 }
                 let response = ui.image((
                     t.id(),
