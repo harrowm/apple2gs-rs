@@ -36,6 +36,8 @@ pub struct Settings {
     pub mouse_speed: f32,
     /// Show hi-res and double hi-res as a composite (NTSC) monitor does.
     pub ntsc: bool,
+    /// Type capital letters (the host's Caps Lock state cannot be read).
+    pub caps_lock: bool,
 }
 
 impl Default for Settings {
@@ -49,6 +51,7 @@ impl Default for Settings {
             integer_scaling: true,
             mouse_speed: 1.0,
             ntsc: true,
+            caps_lock: true,
         }
     }
 }
@@ -180,6 +183,7 @@ mod tests {
             speed: 2.0,
             muted: true,
             ntsc: false,
+            caps_lock: false,
             ..Settings::default()
         };
         saved.save_to(Some(path.clone())).unwrap();

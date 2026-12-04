@@ -36,6 +36,8 @@ struct App {
     muted: bool,
     volume: f32,
     integer_scaling: bool,
+    /// Letters typed are made upper case, and the modifier register shows Caps Lock.
+    caps_lock: bool,
     fullscreen: bool,
     quick_state: Option<Vec<u8>>,
     about_open: bool,
@@ -97,6 +99,7 @@ impl App {
             volume: self.volume,
             muted: self.muted,
             integer_scaling: self.integer_scaling,
+            caps_lock: self.caps_lock,
             mouse_speed: self.mouse_speed,
             ntsc: self.gs.hw.ntsc,
         }
@@ -451,6 +454,8 @@ impl App {
                     );
                     ui.label("Click the screen to capture the mouse; F9 releases it.");
                     ui.separator();
+                    ui.checkbox(&mut self.caps_lock, "Caps Lock")
+                        .on_hover_text("Type capital letters, as most Apple II software expects. The host's own Caps Lock cannot be read.");
                     ui.checkbox(&mut self.joystick, "Arrow keys are a joystick")
                         .on_hover_text("Game port axes 0 and 1; Open Apple (Command) and Option are buttons 0 and 1.");
                 });
@@ -692,7 +697,11 @@ impl eframe::App for App {
                 match e {
                     egui::Event::Text(t) => {
                         for b in t.bytes().filter(u8::is_ascii) {
-                            self.gs.hw.adb.key_down(b);
+                            self.gs.hw.adb.key_down(if self.caps_lock {
+                                b.to_ascii_uppercase()
+                            } else {
+                                b
+                            });
                         }
                     }
                     egui::Event::Key {
@@ -731,6 +740,7 @@ impl eframe::App for App {
             // The modifier register: Command, Option, then Control and Shift in the low bits.
             self.gs.hw.adb.modifiers = u8::from(open_apple) << 7
                 | u8::from(option) << 6
+                | u8::from(self.caps_lock) << 2
                 | u8::from(i.modifiers.ctrl && !i.modifiers.mac_cmd) << 1
                 | u8::from(i.modifiers.shift);
             for e in &i.events {
@@ -1002,6 +1012,7 @@ fn main() -> eframe::Result<()> {
         muted: settings.muted,
         volume: settings.volume,
         integer_scaling: settings.integer_scaling,
+        caps_lock: settings.caps_lock,
         fullscreen: false,
         quick_state: None,
         about_open: false,
