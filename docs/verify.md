@@ -63,3 +63,8 @@ first byte as X, which is what `adb.rs` follows.
 - ADB micro: command `$0D` answers the version (6). Previously guessed as "keyboard layouts"; the ROM's self-test uses it as the
   version. `$0B` still answers 6 and `$0C` 0 (purpose unverified). The stand-in micro ROM image exists only to pass the ROM's
   word-sum check; real contents are unknown to the emulator.
+
+- Disk II writes: the CPU slow-down trigger (IWM motor on and speed-register bit 1 for the 3.5" drives, bit 2 for the
+  5.25" drives) is inferred from the ROM leaving `$84`; the 56-tick write bit cell, the 8-12 cell self-sync gap rule, and
+  the sense line going high with phases 1 and 3 on and a disk inserted (the ROM's start-up probe) are fitted to the ROM and
+  a test loop, not measured. Half-track writes and erase behaviour are not modelled.

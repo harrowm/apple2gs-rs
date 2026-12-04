@@ -90,6 +90,9 @@ pub struct Gs {
     floppy35_file: Option<(std::path::PathBuf, u64)>,
     /// The same for the two 5.25" drives: the file's bytes and its extension.
     floppy525: [Option<(Vec<u8>, String)>; 2],
+    /// The 5.25" images' files: written tracks go straight to them. No file or no permission, or a
+    /// WOZ image, and the disk is write-protected.
+    floppy525_file: [Option<std::path::PathBuf>; 2],
     /// Print each firmware-level disk call to stderr (set by the `DISK_TRACE` environment variable).
     pub disk_trace: bool,
 }
@@ -108,6 +111,7 @@ impl Gs {
             floppy35: None,
             floppy35_file: None,
             floppy525: [None, None],
+            floppy525_file: [None, None],
             disk_trace: std::env::var_os("DISK_TRACE").is_some(),
         };
         gs.reset();
@@ -141,6 +145,9 @@ impl Gs {
                 && let Ok(disk) = gcr525::parse_image(&bytes, &ext)
             {
                 self.hw.iwm.insert525(n, disk);
+                if let Some(d) = self.hw.iwm.drives525[n].disk.as_mut() {
+                    d.write_protected |= self.floppy525_file[n].is_none();
+                }
             }
         }
         self.reset();
@@ -157,6 +164,7 @@ impl Gs {
         self.hw.raster_to(self.hw.time);
         if self.hw.iwm.has_changes() {
             self.persist_floppy35();
+            self.persist_floppy525();
         }
         cycles
     }
@@ -168,6 +176,42 @@ impl Gs {
         writable: bool,
     ) -> Result<(), smartport::ImageError> {
         self.hw.smartport.load(path, writable)
+    }
+
+    /// Write the tracks the guest has just written to the 5.25" drives out to their image files, and
+    /// keep the power-cycle copies in step.
+    fn persist_floppy525(&mut self) {
+        use std::io::{Seek, SeekFrom, Write};
+        for n in 0..2 {
+            let pieces = self.hw.iwm.take_changed525(n);
+            if pieces.is_empty() {
+                continue;
+            }
+            if let Some((bytes, _)) = self.floppy525[n].as_mut() {
+                for (offset, data) in &pieces {
+                    if let Some(dest) = bytes.get_mut(*offset..*offset + data.len()) {
+                        dest.copy_from_slice(data);
+                    }
+                }
+            }
+            let result = (|| -> std::io::Result<()> {
+                let Some(path) = &self.floppy525_file[n] else {
+                    return Ok(());
+                };
+                let mut file = std::fs::OpenOptions::new().write(true).open(path)?;
+                for (offset, data) in &pieces {
+                    file.seek(SeekFrom::Start(*offset as u64))?;
+                    file.write_all(data)?;
+                }
+                Ok(())
+            })();
+            if result.is_err() {
+                if let Some(d) = self.hw.iwm.drives525[n].disk.as_mut() {
+                    d.write_protected = true;
+                }
+                self.floppy525_file[n] = None;
+            }
+        }
     }
 
     /// Write the blocks the guest has just written to the 3.5" drive out to the image file, and keep
@@ -228,8 +272,12 @@ impl Gs {
         let ext = path
             .extension()
             .map_or(String::new(), |e| e.to_string_lossy().to_lowercase());
-        let disk = gcr525::parse_image(&bytes, &ext)?;
+        let mut disk = gcr525::parse_image(&bytes, &ext)?;
+        let writable = std::fs::OpenOptions::new().write(true).open(path).is_ok()
+            && disk.format != gcr525::Format::Other;
+        disk.write_protected = !writable;
         self.hw.iwm.insert525(drive, disk);
+        self.floppy525_file[drive & 1] = writable.then(|| path.to_path_buf());
         self.floppy525[drive & 1] = Some(bytes_and_ext(bytes, ext));
         Ok(())
     }

@@ -165,7 +165,7 @@ differ slightly). Leaving write mode, stepping, changing side, stopping the spin
 those blocks straight to the file, like SmartPort units (D21), and keeps the power-cycle copy in step. A file that cannot be
 opened for writing makes the disk write-protected (the sense line reads it). Only 3.5" drive 1 has a file; drive 2 is memory
 only. Sectors are accepted in any order and any gap layout, so ROM-formatted tracks work. Erase-head and mid-gap behaviour
-are not modelled *(verify)*. 5.25" writes are not implemented.
+are not modelled *(verify)*. 5.25" writes: see D26.
 
 ## D23. Super Hi-Res is rendered as the beam passes; other modes are still per frame
 `Hw::raster_to` draws the SHR pixels the beam has crossed, from memory as it is at that moment. It runs after every
@@ -187,8 +187,20 @@ real-hardware recording: charging every cycle made it 4-8% too slow, charging no
 D26: Disk II (5.25") is modelled at the bit level through the same IWM as the 3.5" drive: `drive525.rs` (a four-phase
 stepper moving the head in half-tracks, the disk spinning continuously so the bit under the head is a function of
 time, 4 us bit cells) and `gcr525.rs` (6-and-2 track encoder; `.dsk`/`.do`, `.po`, `.nib`, `.woz` v1/v2 readers).
-`--floppy` and the Disk menu pick the drive kind from the image. Read-only for now. The ROM's slot-6 firmware is
+`--floppy` and the Disk menu pick the drive kind from the image. The ROM's slot-6 firmware is
 the oracle: `tests/disk525_boot.rs` boots synthetic DOS- and ProDOS-order images and the ROM loads the exact sector.
+
+**5.25" writes and the motor slow-down.** Same scheme as the 3.5" drive: the IWM hands each shifted byte to the drive,
+which lays it on the track; bytes 8 cells apart go on contiguously, and a byte 9-12 cells after the last leaves the extra
+cells as zero bits (the 40-cycle self-sync `$FF`). Leaving write mode, stepping or ejecting decodes the track
+(`gcr525::decode_track`: `D5 AA 96` address fields, `D5 AA AD` data fields, checksums) and `Gs` writes the changed
+sectors to the file at their offsets (`.dsk`/`.do`/`.po` in the image's own order, `.nib` whole tracks). `.woz` and files
+that cannot be opened for writing are write-protected (the sense line reads it); write-protect reads as a bit 7 of
+`$C0nE` after `$C0nD`. The IWM write shifter uses a 56-tick bit cell (7 MHz / 28), so a program that loads a byte
+every 32 CPU cycles keeps it fed. While a drive motor is on the CPU drops to 1 MHz if the speed register has that
+slot's bit set (bit 1 slot 5, bit 2 slot 6): DOS's write loop counts cycles. `tests/disk525_write.rs` writes a track from a
+boot sector with a constant 32-cycle loop through the real ROM. The ROM's start-up probe turns phases 1 and 3 on and waits
+for the sense line to go high; with a disk in the drive it must (otherwise a writable disk never boots).
 
 D27: Apple II display modes are drawn per scan line like Super Hi-Res: each of the 192 lines is rendered from the switches
 and memory as they are when the beam reaches the line (about one instruction's accuracy), and the finished frame is shown.

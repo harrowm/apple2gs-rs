@@ -20,6 +20,15 @@ pub struct Drive525 {
     pub disk: Option<Disk525>,
     /// Head position in half-tracks: 0 is track 0, 2 is track 1.
     half_track: u8,
+    /// The track (index into the disk's tracks, and its number) written to since the last flush.
+    #[serde(skip)]
+    dirty: Option<(usize, usize)>,
+    /// Where the next byte of a continuous write goes (bit number) and when the last one started.
+    #[serde(skip)]
+    write_cursor: Option<(u64, u64)>,
+    /// Pieces of the image file rewritten by decoded tracks, waiting to be collected.
+    #[serde(skip)]
+    changed: Vec<(usize, Vec<u8>)>,
 }
 
 impl Drive525 {
@@ -59,6 +68,63 @@ impl Drive525 {
     /// The number of the bit cell passing under the head at `now` (it wraps around the track length).
     pub fn bit_number(now: u64) -> u64 {
         now * 1000 / BIT_TICKS_X1000
+    }
+
+    /// Lay a byte shifted out by the IWM on the track under the head, its first bit at tick `start`.
+    /// Bytes that follow each other go on back to back; a late byte leaves zero bits between (the
+    /// self-sync gap a program makes by writing `$FF` every 40 microseconds instead of 32).
+    pub fn write_byte(&mut self, start: u64, byte: u8) {
+        let half = usize::from(self.half_track);
+        let Some(disk) = self.disk.as_mut().filter(|d| !d.write_protected) else {
+            return;
+        };
+        let Some(index) = disk.track_index(half) else {
+            return;
+        };
+        let cell = BIT_TICKS_X1000;
+        let mut at = Self::bit_number(start);
+        let mut zeros = 0;
+        if let Some((next, last)) = self.write_cursor {
+            let gap_cells = ((start.saturating_sub(last)) * 1000 + cell / 2) / cell;
+            if (8..=12).contains(&gap_cells) {
+                at = next + (gap_cells - 8);
+                zeros = gap_cells - 8;
+            }
+        }
+        self.write_cursor = Some((at + 8, start));
+        let bits = &mut disk.tracks[index];
+        let len = bits.len() as u64;
+        if len == 0 {
+            return;
+        }
+        for i in 0..zeros {
+            bits[((at - zeros + i) % len) as usize] = false;
+        }
+        for i in 0..8u64 {
+            bits[((at + i) % len) as usize] = byte >> (7 - i) & 1 != 0;
+        }
+        self.dirty = Some((index, half / 2));
+    }
+
+    /// Decode the written track back into pieces of the image file (see `take_changed`).
+    pub fn flush(&mut self) {
+        self.write_cursor = None;
+        let Some((index, track)) = self.dirty.take() else {
+            return;
+        };
+        if let Some(disk) = &self.disk {
+            let pieces = disk.file_pieces(index, track);
+            self.changed.extend(pieces);
+        }
+    }
+
+    pub fn has_changes(&self) -> bool {
+        !self.changed.is_empty()
+    }
+
+    /// The `(file offset, bytes)` pieces rewritten since the last call.
+    pub fn take_changed(&mut self) -> Vec<(usize, Vec<u8>)> {
+        std::mem::take(&mut self.changed)
     }
 
     /// Write-protect sense: reads as 1 when the disk is protected (or there is none).

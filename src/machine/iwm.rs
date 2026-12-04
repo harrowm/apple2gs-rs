@@ -19,9 +19,11 @@ use super::drive35::{Disk35, Drive35};
 use super::drive525::Drive525;
 use super::gcr525::Disk525;
 
-/// Ticks of the 14M clock for one bit cell: 4 us (Disk II speed), or 2 us in the mode register's fast mode.
+/// Ticks of the 14M clock for one bit cell of the write shifter. The IWM divides its 7 MHz clock by 28
+/// for the Disk II speed (56 ticks, just under 4 us, so a program that loads a byte every 32 CPU
+/// cycles keeps it fed), and by 14 in the mode register's fast mode. *(verify)*
 fn bit_cell_ticks(mode: u8) -> u64 {
-    if mode & 0x08 != 0 { 29 } else { 57 }
+    if mode & 0x08 != 0 { 29 } else { 56 }
 }
 
 /// The eight state lines.
@@ -102,8 +104,12 @@ impl Iwm {
                 self.q7 = on;
                 if !on {
                     self.finish_byte(now);
-                    if self.writing && self.three_five() {
-                        self.drives[self.drive2 as usize].flush();
+                    if self.writing {
+                        if self.three_five() {
+                            self.drives[self.drive2 as usize].flush();
+                        } else {
+                            self.drives525[self.drive2 as usize].flush();
+                        }
                     }
                     self.writing = false;
                     self.underrun = false;
@@ -134,6 +140,8 @@ impl Iwm {
     fn record(&mut self, byte: u8, start: u64) {
         if self.three_five() {
             self.drives[self.drive2 as usize].write_byte(start, byte);
+        } else {
+            self.drives525[self.drive2 as usize].write_byte(start, byte);
         }
     }
 
@@ -185,6 +193,17 @@ impl Iwm {
     /// Have the 3.5" drives decoded any written blocks that nobody has collected yet?
     pub fn has_changes(&self) -> bool {
         self.drives.iter().any(Drive35::has_changes)
+            || self.drives525.iter().any(Drive525::has_changes)
+    }
+
+    /// Collect the pieces of 5.25" drive `n`'s image file that written tracks have rewritten.
+    pub fn take_changed525(&mut self, n: usize) -> Vec<(usize, Vec<u8>)> {
+        self.drives525[n & 1].take_changed()
+    }
+
+    /// Is the motor on, and if so are the 3.5" drives (true) or the 5.25" drives (false) selected?
+    pub fn motor_on_for(&self) -> Option<bool> {
+        self.motor.then(|| self.three_five())
     }
 
     /// Collect the blocks written to 3.5" drive 1 (the one the emulator keeps a file for).
@@ -254,8 +273,15 @@ impl Iwm {
             let function = self.function();
             self.drives[self.drive2 as usize].status(function, now)
         } else if !self.three_five() {
-            // The 5.25" drive's sense line is its write-protect switch.
-            self.drives525[self.drive2 as usize].write_protected()
+            let drive = &self.drives525[self.drive2 as usize];
+            if self.phases == [false, true, false, true] {
+                // The ROM's start-up probe turns phases 1 and 3 on and waits for the sense line to go
+                // high; it does so with a disk in the drive. *(verify)*
+                drive.disk.is_some() || drive.write_protected()
+            } else {
+                // Otherwise the sense line is the write-protect switch.
+                drive.write_protected()
+            }
         } else {
             true
         };
@@ -361,7 +387,7 @@ mod tests {
         iwm.write(0xD, 0xFF, 100); // load the data register (Q6 stays on)
         iwm.access(0xC, 100); // Q6 off: read the handshake
         assert_eq!(iwm.read(0) & 0xC0, 0xC0, "ready for more, no underrun");
-        let t = 100 + 8 * 57;
+        let t = 100 + 8 * 56;
         iwm.access(0xC, t - 1);
         assert_ne!(iwm.read(0) & 0x40, 0);
         iwm.access(0xC, t);
@@ -375,14 +401,14 @@ mod tests {
         iwm.write(0xD, 2, 10);
         iwm.access(0xC, 10);
         assert_eq!(iwm.read(0) & 0x80, 0, "data register full");
-        iwm.access(0xC, 8 * 57);
+        iwm.access(0xC, 8 * 56);
         assert_ne!(
             iwm.read(0) & 0x80,
             0,
             "the second byte moved into the shifter"
         );
         assert_ne!(iwm.read(0) & 0x40, 0);
-        iwm.access(0xC, 16 * 57);
+        iwm.access(0xC, 16 * 56);
         assert_eq!(iwm.read(0) & 0x40, 0);
     }
 
@@ -464,6 +490,49 @@ mod tests {
         assert_eq!(iwm.drives525[0].half_track(), 2, "one track in");
         // Write protect reads as the sense bit.
         iwm.access(0xD, t);
-        assert_ne!(iwm.read(t) & 0x80, 0, "disks are write protected");
+        assert_eq!(iwm.read(t) & 0x80, 0, "an image disk is writable");
+        iwm.drives525[0].disk.as_mut().unwrap().write_protected = true;
+        assert_ne!(iwm.read(t) & 0x80, 0, "until its tab is set");
+    }
+
+    #[test]
+    fn bytes_written_to_a_5_25_inch_drive_reach_the_image_with_self_sync_gaps() {
+        use super::super::gcr525;
+        let mut iwm = Iwm::default();
+        let image = vec![0u8; gcr525::DISK_BYTES];
+        iwm.insert525(
+            0,
+            gcr525::Disk525::from_sectors(&image, gcr525::Order::Dos).unwrap(),
+        );
+        iwm.access(0x9, 0); // motor on, 5.25" selected (disk_reg bit 6 clear)
+        // The track as it should end up: sector 2 of track 0 holds a pattern.
+        let mut edited = image.clone();
+        let logical = 13; // DOS logical sector 13 is physical sector 2
+        for (i, b) in edited[logical * 256..logical * 256 + 256]
+            .iter_mut()
+            .enumerate()
+        {
+            *b = i as u8;
+        }
+        let bits = gcr525::build_track(&edited, gcr525::Order::Dos, 0, 254);
+        // Write it out as DOS does: a byte every 32 cycles (458 ticks).
+        iwm.access(0xD, 0); // Q6 on
+        iwm.access(0xF, 0); // Q7 on: write mode
+        let byte_ticks = 8 * bit_cell_ticks(iwm.mode);
+        let mut t = 10_000;
+        for chunk in bits.chunks(8) {
+            let byte = chunk.iter().fold(0u8, |a, &b| a << 1 | u8::from(b));
+            iwm.write(0xD, byte, t);
+            t += byte_ticks;
+        }
+        iwm.access(0xE, t + 100); // Q7 off: the track is decoded
+        assert!(iwm.has_changes());
+        let pieces = iwm.take_changed525(0);
+        let piece = pieces
+            .iter()
+            .find(|p| p.0 == logical * 256)
+            .expect("sector written");
+        assert_eq!(piece.1, edited[logical * 256..logical * 256 + 256]);
+        assert_eq!(pieces.len(), 16, "all sixteen sectors decode");
     }
 }

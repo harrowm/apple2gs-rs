@@ -39,7 +39,7 @@ When the ROM works, the start-up screen says "ROM Version 3". Disk images can be
 cargo run --release -- roms/ROM3.bin disks/YourDisk.po
 ```
 
-`--floppy` also takes 5.25" images (`.dsk`, `.do`, `.po`, `.nib`, `.woz`) for Apple II software, read-only. The Input menu can turn the arrow keys into a joystick.
+`--floppy` also takes 5.25" images (`.dsk`, `.do`, `.po`, `.nib`, `.woz`) for Apple II software; writes go to the file (except `.woz`), and a read-only file is write-protected. The CPU slows to 1 MHz while a drive motor runs, as the IIgs does. The Input menu can turn the arrow keys into a joystick.
 
 The FTA demos Modulae and Nucleus run with `--floppy`; Nucleus needs 2 MB of RAM (Hardware > Memory). See
 `docs/compat.md`.

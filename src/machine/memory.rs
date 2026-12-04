@@ -188,7 +188,18 @@ impl Hw {
 
     /// Is the CPU running fast (2.8 MHz)?
     pub fn cpu_fast(&self) -> bool {
-        self.speed & 0x80 != 0
+        self.speed & 0x80 != 0 && !self.disk_slows_cpu()
+    }
+
+    /// While a drive motor is on, the machine drops to 1 MHz if the speed register's bit for that
+    /// slot is set: bit 1 for slot 5 (the 3.5" drives), bit 2 for slot 6 (the 5.25" drives). DOS
+    /// counts cycles in its write loop, so it needs this. The ROM sets bit 2 only. *(verify)*
+    fn disk_slows_cpu(&self) -> bool {
+        match self.iwm.motor_on_for() {
+            Some(true) => self.speed & 0x02 != 0,
+            Some(false) => self.speed & 0x04 != 0,
+            None => false,
+        }
     }
 
     fn fast_banks(&self) -> usize {
@@ -536,6 +547,20 @@ fn text_char(code: u8) -> char {
 mod tests {
     use super::*;
     use crate::machine::clock;
+
+    #[test]
+    fn a_running_disk_motor_slows_the_cpu_when_the_slot_bit_is_set() {
+        let mut hw = Hw::new(vec![0; 0x40000], 1024).unwrap();
+        hw.speed = 0x84; // fast, slot 6 slows
+        assert!(hw.cpu_fast());
+        hw.iwm.access(0x9, 0); // motor on, 5.25" drive selected
+        assert!(!hw.cpu_fast(), "the 5.25-inch motor is on");
+        hw.speed = 0x80;
+        assert!(hw.cpu_fast(), "the slot bit is clear");
+        hw.speed = 0x84;
+        hw.iwm.access(0x8, 0);
+        assert!(hw.cpu_fast(), "motor off again");
+    }
 
     #[test]
     fn resizing_ram_clears_it_and_checks_the_size() {

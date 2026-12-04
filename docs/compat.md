@@ -10,7 +10,7 @@
 | Joystick, paddles | Game-port timers (`$C070`, `$C064-$C067`) and buttons; the Input menu maps the arrow keys to a joystick. No real controller support |
 | Slot-7 block device (ProDOS/SmartPort, firmware level) | Boots a synthetic image and the Tour of the Apple IIGS 2.0 disk (to its loading screen); GS/OS untested |
 | 3.5" bit-level IWM (`--floppy`) | Implemented, writable (see D22); System 6 and two FTA demos load through the ROM's own driver |
-| 5.25" Disk II (`--floppy`: .dsk .do .po .nib .woz) | Implemented, read-only; the ROM's slot-6 firmware boots synthetic images (sector 0 verified); real software untested |
+| 5.25" Disk II (`--floppy`: .dsk .do .po .nib .woz) | Implemented, writes saved to the file (not `.woz`); the ROM's slot-6 firmware boots synthetic images (sector 0 verified); real software untested |
 | Ensoniq DOC, sound GLU | Implemented from the datasheet; unit tested; ROM beep verified; demo music checked against real-hardware recordings |
 | Speaker | Implemented |
 | SCC serial | Register file only; no data transfer |

@@ -36,7 +36,7 @@ const DOS_TO_PHYSICAL: [usize; 16] = [0, 13, 11, 9, 7, 5, 3, 1, 14, 12, 10, 8, 6
 const PRODOS_TO_PHYSICAL: [usize; 16] = [0, 2, 4, 6, 8, 10, 12, 14, 1, 3, 5, 7, 9, 11, 13, 15];
 
 /// How the sectors of a `.dsk`-sized image are ordered in the file.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Order {
     Dos,
     ProDos,
@@ -145,6 +145,18 @@ fn nibbles_to_bits(nibbles: &[u8]) -> Vec<bool> {
     bits
 }
 
+/// What file a disk came from, which decides how a written track is turned back into file bytes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub enum Format {
+    /// 140K sector image (`.dsk`, `.do`, `.po`).
+    Sectors(Order),
+    /// Raw nibbles (`.nib`), 6656 per track.
+    Nib,
+    /// WOZ and anything else: written tracks are not kept.
+    #[default]
+    Other,
+}
+
 /// A disk as a set of tracks of bits, and which track each quarter-track position reads. This is
 /// the shape of a WOZ file; the simpler formats are converted to it on insertion.
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
@@ -153,6 +165,7 @@ pub struct Disk525 {
     /// For quarter-track position 0..160, the index in `tracks` (or none).
     pub quarter: Vec<Option<usize>>,
     pub write_protected: bool,
+    pub format: Format,
 }
 
 impl Disk525 {
@@ -164,6 +177,11 @@ impl Disk525 {
         }
     }
 
+    /// The track index for half-track `half`, if it has data.
+    pub fn track_index(&self, half: usize) -> Option<usize> {
+        self.quarter.get(half * 2).copied().flatten()
+    }
+
     /// A 140K image in DOS or ProDOS order.
     pub fn from_sectors(image: &[u8], order: Order) -> Option<Disk525> {
         if image.len() != DISK_BYTES {
@@ -171,7 +189,7 @@ impl Disk525 {
         }
         let mut d = Disk525 {
             quarter: vec![None; 160],
-            write_protected: true,
+            format: Format::Sectors(order),
             ..Disk525::default()
         };
         for t in 0..TRACKS {
@@ -188,7 +206,7 @@ impl Disk525 {
         }
         let mut d = Disk525 {
             quarter: vec![None; 160],
-            write_protected: true,
+            format: Format::Nib,
             ..Disk525::default()
         };
         for t in 0..TRACKS {
@@ -270,6 +288,129 @@ impl Disk525 {
             d.quarter[q] = made[entry];
         }
         Ok(d)
+    }
+}
+
+/// The disk bytes the controller's read shifter would deliver from a track that wraps round: a byte
+/// is complete when its top bit is shifted in (zero bits before the first 1 are skipped).
+fn disk_bytes(bits: &[bool]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(bits.len() / 8);
+    let mut shift = 0u8;
+    for &b in bits.iter().chain(bits.iter().take(8 * 450)) {
+        shift = shift << 1 | u8::from(b);
+        if shift & 0x80 != 0 {
+            out.push(shift);
+            shift = 0;
+        }
+    }
+    out
+}
+
+/// The value 0-63 a disk byte stands for in a data field.
+fn nibble_value(byte: u8) -> Option<u8> {
+    WRITE_TABLE.iter().position(|&w| w == byte).map(|v| v as u8)
+}
+
+/// Undo a "4-and-4" byte pair.
+fn from_4and4(a: u8, b: u8) -> u8 {
+    (a << 1 | 1) & b
+}
+
+/// A sector read from a track: its physical number and 256 bytes.
+pub struct FoundSector {
+    pub sector: u8,
+    pub data: [u8; 256],
+}
+
+/// Read the sectors out of a track's bits, as DOS or the ROM would: an address field with a good
+/// checksum for `track`, then a data field with a good checksum. Anything else is ignored.
+pub fn decode_track(bits: &[bool], track: u8) -> Vec<FoundSector> {
+    let bytes = disk_bytes(bits);
+    let mut found: Vec<FoundSector> = Vec::new();
+    let mut i = 0;
+    while i + 14 < bytes.len() {
+        if bytes[i..i + 3] != [0xD5, 0xAA, 0x96] {
+            i += 1;
+            continue;
+        }
+        let f = &bytes[i + 3..i + 11];
+        let (volume, t, sector, sum) = (
+            from_4and4(f[0], f[1]),
+            from_4and4(f[2], f[3]),
+            from_4and4(f[4], f[5]),
+            from_4and4(f[6], f[7]),
+        );
+        if sum != volume ^ t ^ sector || t != track || sector >= 16 {
+            i += 1;
+            continue;
+        }
+        let limit = (i + 11 + 60).min(bytes.len().saturating_sub(3));
+        let Some(j) = (i + 11..limit).find(|&j| bytes[j..j + 3] == [0xD5, 0xAA, 0xAD]) else {
+            i += 1;
+            continue;
+        };
+        let Some(field) = bytes.get(j + 3..j + 3 + 343) else {
+            break;
+        };
+        let values: Option<Vec<u8>> = field.iter().map(|&b| nibble_value(b)).collect();
+        if let Some(values) = values {
+            let mut v = [0u8; 342];
+            let mut prev = 0u8;
+            for k in 0..342 {
+                prev ^= values[k];
+                v[k] = prev;
+            }
+            if prev == values[342] {
+                let mut data = [0u8; 256];
+                let swap = |x: u8| (x & 1) << 1 | (x >> 1 & 1);
+                for k in 0..256 {
+                    let low = v[k % 86] >> (2 * (k / 86)) & 3;
+                    data[k] = v[86 + k] << 2 | swap(low);
+                }
+                if !found.iter().any(|f| f.sector == sector) {
+                    found.push(FoundSector { sector, data });
+                }
+                i = j + 3 + 343;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    found
+}
+
+/// Bytes of a `.nib` track made from a track's bits (padded or cut to 6656).
+fn nib_track(bits: &[bool]) -> Vec<u8> {
+    let mut bytes = disk_bytes(bits);
+    bytes.truncate(6656);
+    bytes.resize(6656, 0xFF);
+    bytes
+}
+
+impl Disk525 {
+    /// Turn the track at `index` (which was written at track number `track`) back into the pieces
+    /// of image file it covers: `(file offset, bytes)`. Disks from WOZ files keep nothing.
+    pub fn file_pieces(&self, index: usize, track: usize) -> Vec<(usize, Vec<u8>)> {
+        let Some(bits) = self.tracks.get(index) else {
+            return Vec::new();
+        };
+        match self.format {
+            Format::Sectors(order) => {
+                let table = match order {
+                    Order::Dos => &DOS_TO_PHYSICAL,
+                    Order::ProDos => &PRODOS_TO_PHYSICAL,
+                };
+                decode_track(bits, track as u8)
+                    .into_iter()
+                    .filter_map(|f| {
+                        let logical = table.iter().position(|&p| p == usize::from(f.sector))?;
+                        Some((track * TRACK_BYTES + logical * 256, f.data.to_vec()))
+                    })
+                    .collect()
+            }
+            Format::Nib => vec![(track * 6656, nib_track(bits))],
+            Format::Other => Vec::new(),
+        }
     }
 }
 
@@ -530,5 +671,51 @@ mod tests {
                 .contains("100 bytes")
         );
         assert!(parse_image(&sectors[..100], "nib").is_err());
+    }
+
+    #[test]
+    fn a_built_track_decodes_back_to_its_sectors() {
+        let image: Vec<u8> = (0..DISK_BYTES).map(|i| (i * 31 + i / 256) as u8).collect();
+        for order in [Order::Dos, Order::ProDos] {
+            let disk = Disk525::from_sectors(&image, order).unwrap();
+            for track in [0usize, 17, 34] {
+                let pieces = disk.file_pieces(track, track);
+                assert_eq!(pieces.len(), 16, "{order:?} track {track}");
+                for (offset, data) in pieces {
+                    assert_eq!(data, image[offset..offset + 256], "{order:?} at {offset}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_damaged_sector_or_the_wrong_track_is_not_decoded() {
+        let image = vec![0x55u8; DISK_BYTES];
+        let disk = Disk525::from_sectors(&image, Order::Dos).unwrap();
+        let mut bits = disk.tracks[3].clone();
+        assert_eq!(decode_track(&bits, 3).len(), 16);
+        assert!(decode_track(&bits, 4).is_empty(), "wrong track number");
+        // Flip a run of bits in the middle of the track: some field fails its checksum.
+        let mid = bits.len() / 2;
+        for b in &mut bits[mid..mid + 3000] {
+            *b = !*b;
+        }
+        assert!(decode_track(&bits, 3).len() < 16);
+    }
+
+    #[test]
+    fn nib_disks_hand_back_a_whole_track_and_woz_disks_nothing() {
+        let nib = vec![0xFFu8; NIB_BYTES];
+        let disk = Disk525::from_nib(&nib).unwrap();
+        let pieces = disk.file_pieces(2, 2);
+        assert_eq!(
+            (pieces.len(), pieces[0].0, pieces[0].1.len()),
+            (1, 2 * 6656, 6656)
+        );
+        let other = Disk525 {
+            tracks: vec![vec![true; 80]],
+            ..Disk525::default()
+        };
+        assert!(other.file_pieces(0, 0).is_empty());
     }
 }
