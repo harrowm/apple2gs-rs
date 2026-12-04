@@ -6,9 +6,14 @@
 //! 11 us per unit of the 0-255 position, so a full-scale axis takes about 2.8 ms. *(verify)* The
 //! buttons are read at `$C061-$C063` (button 0 and 1 share the Open Apple and Option key inputs).
 //!
-//! With nothing connected the timers read as already finished, so a program sees position 0.
+//! With nothing connected the axes read as centred (127), not 0: position 0 is full up and left, so a
+//! game that polls the stick (Pirates! does, even when played from the keyboard) would see it held
+//! that way and drift. *(verify: a real open port reads differently)*
 
 use super::clock::MASTER_HZ;
+
+/// The middle of an axis's 0-255 travel.
+const CENTRE: u8 = 127;
 
 /// Ticks of the 14M clock per microsecond.
 const TICKS_PER_US: f64 = MASTER_HZ / 1_000_000.0;
@@ -16,7 +21,7 @@ const TICKS_PER_US: f64 = MASTER_HZ / 1_000_000.0;
 /// The game port's state.
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 pub struct GamePort {
-    /// Is a joystick or paddles connected? If not, every axis reads as zero.
+    /// Is a joystick or paddles connected? If not, every axis reads as centred.
     pub connected: bool,
     /// Axis positions 0-255 (joystick X and Y are axes 0 and 1; centre is 127).
     pub axes: [u8; 4],
@@ -34,10 +39,12 @@ impl GamePort {
 
     /// The value of bit 7 at `$C064 + axis`: the timer is still running.
     pub fn axis_busy(&self, axis: usize, now: u64) -> bool {
-        if !self.connected {
-            return false;
-        }
-        let micros = 24.0 + f64::from(self.axes[axis & 3]) * 11.0;
+        let position = if self.connected {
+            self.axes[axis & 3]
+        } else {
+            CENTRE
+        };
+        let micros = 24.0 + f64::from(position) * 11.0;
         now.saturating_sub(self.started) < (micros * TICKS_PER_US) as u64
     }
 }
@@ -69,9 +76,17 @@ mod tests {
     }
 
     #[test]
-    fn nothing_connected_reads_as_timed_out() {
+    fn nothing_connected_reads_as_centred() {
         let mut g = GamePort::default();
         g.trigger(0);
-        assert!(!g.axis_busy(0, 1));
+        assert!(g.axis_busy(0, 1), "the timer runs");
+        let busy_until = |g: &GamePort, axis| (0..).find(|&t| !g.axis_busy(axis, t * 10)).unwrap();
+        let centred = GamePort {
+            connected: true,
+            axes: [127; 4],
+            ..GamePort::default()
+        };
+        assert_eq!(busy_until(&g, 0), busy_until(&centred, 0));
+        assert_eq!(busy_until(&g, 3), busy_until(&centred, 3));
     }
 }
