@@ -16,9 +16,9 @@
 pub const DOTS: usize = 560;
 
 /// Subcarrier phase of dot 0, in quarter cycles, chosen so that violet is an even hi-res pixel.
-const PHASE: f32 = 0.5;
+const PHASE: f32 = 0.4;
 /// Colour gain: how saturated the decoded chroma is.
-const SATURATION: f32 = 1.0;
+const SATURATION: f32 = 0.9;
 
 /// Decode 560 dots (lit = true) to `0xRRGGBB`.
 pub fn decode_line(dots: &[bool; DOTS]) -> [u32; DOTS] {
