@@ -22,13 +22,19 @@ const STEP_TICKS: u64 = (MASTER_HZ * 0.012) as u64;
 pub struct Disk35 {
     pub data: Vec<u8>,
     pub sides: u8,
+    /// The write-protect tab is set: the drive reports it and the IWM's writes are not kept.
+    pub protected: bool,
 }
 
 impl Disk35 {
     /// Wrap a block image if it is exactly a 400K or 800K disk.
     pub fn new(data: Vec<u8>) -> Option<Disk35> {
         let sides = gcr35::sides_for(data.len())?;
-        Some(Disk35 { data, sides })
+        Some(Disk35 {
+            data,
+            sides,
+            protected: false,
+        })
     }
 }
 
@@ -49,11 +55,22 @@ pub struct Drive35 {
     /// The bit stream of the track under the head, rebuilt after a step or a side change.
     #[serde(skip)]
     cache: Option<(u8, u8, Vec<bool>)>,
+    /// The cached track has been written to and not yet decoded back into the image.
+    #[serde(skip)]
+    dirty: bool,
+    /// Where the next byte of a continuous write goes (absolute bit number, and the tick the previous byte started): the IWM's byte clock
+    /// and the drive's bit clock differ slightly, so bytes follow each other rather than the clock.
+    #[serde(skip)]
+    write_cursor: Option<(u64, u64)>,
+    /// Blocks changed by decoded writes, waiting for whoever keeps the image file to collect them.
+    #[serde(skip)]
+    changed: Vec<usize>,
 }
 
 impl Drive35 {
     /// Put a disk in the drive.
     pub fn insert(&mut self, disk: Disk35) {
+        self.flush();
         self.disk = Some(disk);
         self.cache = None;
         self.switched = true;
@@ -85,6 +102,7 @@ impl Drive35 {
         let key = (self.track, self.side);
         let stale = self.cache.as_ref().is_none_or(|c| (c.0, c.1) != key);
         if stale {
+            self.flush();
             let bits = self
                 .disk
                 .as_ref()
@@ -93,6 +111,61 @@ impl Drive35 {
             self.cache = Some((key.0, key.1, bits));
         }
         &self.cache.as_ref().unwrap().2
+    }
+
+    /// Write one byte of the IWM's write shifter onto the track: its 8 bit cells start at the cell
+    /// under the head at tick `start`, wrapping round the track. Ignored without a writable disk.
+    pub fn write_byte(&mut self, start: u64, byte: u8) {
+        if !self.spinning || self.disk.as_ref().is_none_or(|d| d.protected) {
+            return;
+        }
+        let mut at = self.bit_number(start);
+        if let Some((next, last)) = self.write_cursor {
+            // Back-to-back bytes (a byte time is about 232 ticks) follow on from the last one.
+            if start.saturating_sub(last) <= 300 {
+                at = next;
+            }
+        }
+        self.write_cursor = Some((at + 8, start));
+        self.track_bits(); // builds the track if it is not cached
+        let Some((_, _, bits)) = self.cache.as_mut() else {
+            return;
+        };
+        let len = bits.len() as u64;
+        if len == 0 {
+            return;
+        }
+        for i in 0..8u64 {
+            bits[((at + i) % len) as usize] = byte >> (7 - i) & 1 != 0;
+        }
+        self.dirty = true;
+    }
+
+    /// Decode the written track back into the disk image. The blocks that changed are queued for
+    /// `take_changed`.
+    pub fn flush(&mut self) {
+        self.write_cursor = None;
+        if !std::mem::take(&mut self.dirty) {
+            return;
+        }
+        let (Some(disk), Some((track, side, bits))) = (self.disk.as_mut(), self.cache.as_ref())
+        else {
+            return;
+        };
+        let blocks = gcr35::apply_track(&mut disk.data, disk.sides, *track, *side, bits);
+        self.changed.extend(blocks);
+    }
+
+    /// The blocks written since the last call, with their new contents.
+    pub fn take_changed(&mut self) -> Vec<(usize, Vec<u8>)> {
+        let blocks = std::mem::take(&mut self.changed);
+        let Some(disk) = self.disk.as_ref() else {
+            return Vec::new();
+        };
+        blocks
+            .into_iter()
+            .filter_map(|b| Some((b, disk.data.get(b * 512..b * 512 + 512)?.to_vec())))
+            .collect()
     }
 
     fn stepping(&self, now: u64) -> bool {
@@ -122,8 +195,8 @@ impl Drive35 {
             }
             0x02 => self.disk.is_none(),
             0x04 => !self.stepping(now),
-            // The disk is reported as write-protected: writing is not supported yet.
-            0x06 => false,
+            // Low means the write-protect tab is set; an empty drive reads protected.
+            0x06 => self.disk.as_ref().is_some_and(|d| !d.protected),
             0x08 => !self.spinning,
             0x09 => self.disk.as_ref().is_none_or(|d| d.sides == 2),
             0x0A => self.track != 0,
@@ -161,8 +234,12 @@ impl Drive35 {
                     self.spin_start = now;
                 }
             }
-            0x09 => self.spinning = false,
+            0x09 => {
+                self.flush();
+                self.spinning = false;
+            }
             0x0D => {
+                self.flush();
                 self.disk = None;
                 self.cache = None;
                 self.switched = true;
@@ -245,6 +322,56 @@ mod tests {
         );
         d.control(0x09, 0);
         assert!(d.status(0x08, 0));
+    }
+
+    /// The tick at which the head is at the start of a bit cell, and the cell's number.
+    fn bit_start(d: &Drive35, bit: u64) -> u64 {
+        d.spin_start + (bit * BIT_TICKS_X1000).div_ceil(1000) + 1
+    }
+
+    #[test]
+    fn written_bytes_land_on_the_track_and_flush_decodes_them_into_the_image() {
+        let mut d = drive_with_disk();
+        d.control(0x08, 0);
+        // Build the track for a changed block and write it a byte at a time over the old one.
+        let mut edited = d.disk.as_ref().unwrap().data.clone();
+        edited[3 * 512 + 7] = 0xA5;
+        let new = gcr35::build_track(&edited, 2, 0, 0);
+        let old_len = d.track_bits().len();
+        assert_eq!(new.len(), old_len);
+        for (i, chunk) in new.chunks(8).enumerate() {
+            let byte = chunk.iter().fold(0u8, |a, &b| a << 1 | u8::from(b));
+            d.write_byte(bit_start(&d, i as u64 * 8), byte);
+        }
+        assert!(
+            d.take_changed().is_empty(),
+            "nothing is kept until the flush"
+        );
+        d.flush();
+        let changed = d.take_changed();
+        assert_eq!(changed.len(), 1);
+        assert_eq!(changed[0].0, 3);
+        assert_eq!(changed[0].1[7], 0xA5);
+        assert_eq!(d.disk.as_ref().unwrap().data[3 * 512 + 7], 0xA5);
+        d.flush();
+        assert!(
+            d.take_changed().is_empty(),
+            "flushing twice changes nothing more"
+        );
+    }
+
+    #[test]
+    fn writes_are_ignored_when_protected_or_stopped() {
+        let mut d = drive_with_disk();
+        d.write_byte(10, 0xFF); // spindle off
+        d.control(0x08, 0);
+        d.disk.as_mut().unwrap().protected = true;
+        assert!(!d.status(0x06, 0), "protected reads low");
+        let before = d.track_bits().to_vec();
+        d.write_byte(10_000, 0xFF);
+        assert_eq!(d.track_bits(), &before[..]);
+        d.disk.as_mut().unwrap().protected = false;
+        assert!(d.status(0x06, 0), "writable reads high");
     }
 
     #[test]

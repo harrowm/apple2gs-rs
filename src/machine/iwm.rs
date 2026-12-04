@@ -56,6 +56,9 @@ pub struct Iwm {
     underrun: bool,
     /// A write has started (the first byte was loaded).
     writing: bool,
+    /// The byte being shifted out, and the tick it started.
+    shifting: u8,
+    shift_start: u64,
 }
 
 impl Iwm {
@@ -98,6 +101,10 @@ impl Iwm {
             _ => {
                 self.q7 = on;
                 if !on {
+                    self.finish_byte(now);
+                    if self.writing && self.three_five() {
+                        self.drives[self.drive2 as usize].flush();
+                    }
                     self.writing = false;
                     self.underrun = false;
                     self.data_full = false;
@@ -111,12 +118,30 @@ impl Iwm {
     /// (if there is none) the shifter underruns.
     fn advance(&mut self, now: u64) {
         while self.writing && !self.underrun && now >= self.shifter_done {
+            self.record(self.shifting, self.shift_start);
             if self.data_full {
                 self.data_full = false;
+                self.shifting = self.data;
+                self.shift_start = self.shifter_done;
                 self.shifter_done += 8 * bit_cell_ticks(self.mode);
             } else {
                 self.underrun = true;
             }
+        }
+    }
+
+    /// A byte has gone out under the head: the 3.5" drive keeps it on its track.
+    fn record(&mut self, byte: u8, start: u64) {
+        if self.three_five() {
+            self.drives[self.drive2 as usize].write_byte(start, byte);
+        }
+    }
+
+    /// The write is ending: the byte still being shifted goes out in full.
+    fn finish_byte(&mut self, now: u64) {
+        if self.writing && !self.underrun && now < self.shifter_done {
+            self.record(self.shifting, self.shift_start);
+            self.underrun = true;
         }
     }
 
@@ -241,6 +266,8 @@ impl Iwm {
                 self.writing = true;
                 self.underrun = false;
                 self.data_full = false;
+                self.shifting = value;
+                self.shift_start = now;
                 self.shifter_done = now + 8 * bit_cell_ticks(self.mode);
             } else {
                 self.data_full = true;
@@ -280,6 +307,42 @@ mod tests {
         iwm.access(0xD, 0); // Q6 on
         iwm.access(0xF, 0); // Q7 on
         iwm
+    }
+
+    #[test]
+    fn bytes_written_to_a_3_5_inch_drive_reach_the_disk_image() {
+        use super::super::gcr35;
+        let mut iwm = Iwm::default();
+        assert!(iwm.insert35(0, vec![0; 819_200]));
+        iwm.disk_reg = 0x40; // 3.5" drives
+        iwm.mode = 0x0B; // fast, latch mode as the ROM sets it
+        // Motor on (spindle) through the drive's control function $08: CA1 CA0 SEL CA2 = 0 0 0 0,
+        // so only the strobe (phase 3) is pulsed.
+        iwm.access(0x9, 0); // IWM motor line on
+        iwm.access(0x7, 0); // LSTRB high with function 0 ...
+        iwm.drives[0].control(0x08, 0);
+        iwm.access(0x6, 0);
+        // Rebuild the track with one block changed, and shift it out byte by byte at full speed.
+        let mut edited = vec![0u8; 819_200];
+        edited[2 * 512 + 1] = 0x77;
+        let bits = gcr35::build_track(&edited, 2, 0, 0);
+        iwm.access(0xD, 0);
+        iwm.access(0xF, 0); // write mode
+        let cell = bit_cell_ticks(iwm.mode);
+        let start = 10_000;
+        for (i, chunk) in bits.chunks(8).enumerate() {
+            let byte = chunk.iter().fold(0u8, |a, &b| a << 1 | u8::from(b));
+            let t = start + i as u64 * 8 * cell;
+            iwm.write(0xD, byte, t);
+        }
+        iwm.access(0xE, start + bits.len() as u64 * cell + 100); // leave write mode: the track is flushed
+        let changed = iwm.drives[0].take_changed();
+        assert!(
+            changed.iter().any(|(b, data)| *b == 2 && data[1] == 0x77),
+            "block 2 changed: {:?}",
+            changed.iter().map(|c| c.0).collect::<Vec<_>>()
+        );
+        assert_eq!(iwm.drives[0].disk.as_ref().unwrap().data[2 * 512 + 1], 0x77);
     }
 
     #[test]
