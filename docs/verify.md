@@ -68,3 +68,6 @@ first byte as X, which is what `adb.rs` follows.
   5.25" drives) is inferred from the ROM leaving `$84`; the 56-tick write bit cell, the 8-12 cell self-sync gap rule, and
   the sense line going high with phases 1 and 3 on and a disk inserted (the ROM's start-up probe) are fitted to the ROM and
   a test loop, not measured. Half-track writes and erase behaviour are not modelled.
+
+- Montezuma GS image: booting it alone fails because the Tool Locator asks for tool `$12` (QuickDraw II Aux) at version 3.0
+  and the ROM does not offer it; whether a real ROM 03 does is unchecked.

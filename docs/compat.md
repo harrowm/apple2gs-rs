@@ -58,6 +58,14 @@ dithered double hi-res art blends into an orange sky and blue mountains, while t
 each 4-dot group as its own colour. Not yet checked: the colours on a real IIGS, hi-res artifact colour, the easter eggs,
 side B, saving and sound.
 
+## Montezuma GS (V5 bootable 800K image)
+
+Needs more than the default 1 MB: with 1 MB the START application fails (a blue screen, then back to the Finder); with
+8 MB (Hardware > Memory) it runs. The image's own disk is full and has no `/System/Tools/Tool018` (QuickDraw II Aux), so
+booting it by itself stops with "Could not handle error $0044"; boot from a System 6 hard disk with the game as a second
+volume instead (`apple2gs ROM3.bin harddisk.po MontezumaGS-V5-Bootable-800K.po`, then open `System.Disk`, `SYSTEM`, and
+double-click `Start`). Why booting it alone fails is not understood *(verify)*: the ROM reports no tool set `$12`.
+
 ## Modulae (FTA demo, 800K floppy image)
 Status: **loads and shows its first picture** with the real 3.5" drive emulated (`--floppy disks/MODULAE.2MG`,
 or Disk → Insert 3.5" floppy then Reset). Running on past the first picture (animated letters); DOC music and exact timing still to check.
