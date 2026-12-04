@@ -452,7 +452,13 @@ impl App {
                 });
                 ui.menu_button("View", |ui| {
                     for (label, scale) in [("Window size 1x", 1.0), ("Window size 2x", 2.0)] {
-                        if ui.button(label).clicked() {
+                        // With whole-number scaling a size the screen cannot hold would show a smaller
+                        // picture than it says, so it is greyed out. (Title bar and menu bar: ~60.)
+                        let fits = !self.integer_scaling
+                            || ui.ctx().input(|i| i.viewport().monitor_size).is_none_or(|m| {
+                                window_size(scale, self.chrome)[1] + 60.0 <= m.y
+                            });
+                        if ui.add_enabled(fits, egui::Button::new(label)).clicked() {
                             let [w, h] = window_size(scale, self.chrome);
                             ui.ctx().send_viewport_cmd(egui::ViewportCommand::InnerSize(
                                 egui::vec2(w, h),
@@ -803,7 +809,7 @@ impl eframe::App for App {
         }
         // Crisp pixels at whole-number scales; smooth (bilinear) otherwise, where nearest-neighbour
         // shows moire in dithered patterns such as the Tour's blue-and-white backgrounds.
-        let filter = if self.integer_scaling && self.display_scale.fract() < 0.01 {
+        let filter = if self.integer_scaling {
             egui::TextureOptions::NEAREST
         } else {
             egui::TextureOptions::LINEAR
@@ -837,11 +843,7 @@ impl eframe::App for App {
                 self.chrome = ctx.content_rect().size() - avail;
                 let mut scale = (avail.x / video::WIDTH as f32).min(avail.y / video::HEIGHT as f32);
                 if self.integer_scaling {
-                    // Whole steps, except between 1.5x and 2x: a screen too short for a 2x window
-                    // would otherwise drop to 1x, so there the picture fills the space instead.
-                    if !(1.5..2.0).contains(&scale) {
-                        scale = scale.floor().max(1.0);
-                    }
+                    scale = scale.floor().max(1.0);
                 }
                 let response = ui.image((
                     t.id(),
