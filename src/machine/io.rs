@@ -35,8 +35,14 @@ impl Hw {
             0x22 => self.tbcolor,
             0x24 => self.adb.read_mouse(),
             0x25 => self.adb.modifiers,
-            0x26 => self.adb.read_data(),
-            0x27 => self.adb.read_status(),
+            0x26 => {
+                self.adb.set_time(self.time);
+                self.adb.read_data()
+            }
+            0x27 => {
+                self.adb.set_time(self.time);
+                self.adb.read_status()
+            }
             0x29 => self.newvideo,
             0x2B => self.langsel,
             0x2D => self.slot_reg,
@@ -105,7 +111,10 @@ impl Hw {
             0x10 => {
                 self.adb.clear_strobe();
             }
-            0x26 => self.adb.write_data(value),
+            0x26 => {
+                self.adb.set_time(self.time);
+                self.adb.write_data(value)
+            }
             0x27 => self.adb.write_status(value),
             0x21 => self.monocolor = value,
             0x22 => self.tbcolor = value,

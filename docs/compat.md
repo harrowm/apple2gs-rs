@@ -132,3 +132,11 @@ Character Generator Test: it opens `CHARS/<language>` for each of nine languages
 BRAM is not involved. Moving those files into a new `CHARS` folder (done on a copy, outside the repo, as `disks/` is
 git-ignored) makes the test run and show "Language: Swedish". It uses our own font, since the Mega II character ROM
 is not readable from the system ROM (D11a).
+
+Keyboard/Mouse tests: the Dealer Diagnostics also expects `CKBDS/` and `RKBDS/` folders (the keyboard layout files for each
+language sit in the root of the image), made the same way as `CHARS/`. Standard, Extended IIe and Numeric Keypad keyboard
+tests then start and wait for keys (Control-C leaves). The ADB Keyboard Test reads the keyboard micro's own ROM
+(`$1400`-`$1FFF`, command `$09`, three kilobytes) and checks it; the emulator has no copy of that ROM, so the test cannot
+pass. The mouse and joystick tests are interactive (they report button and position).
+ADB responses now arrive after a delay (about 0.5 ms, then 0.1 ms per byte): with the answer there at once, the ROM's
+interrupt handler took it from the polling read that was about to collect it, and the test crashed.

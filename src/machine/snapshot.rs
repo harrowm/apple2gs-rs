@@ -20,7 +20,7 @@ use m65c816::{Cpu, W65C816};
 use serde::{Deserialize, Serialize};
 
 const MAGIC: &[u8; 4] = b"A2GS";
-pub const VERSION: u8 = 6;
+pub const VERSION: u8 = 7;
 
 /// serde support for the clock chip's 256-byte battery RAM (serde stops at 32-element arrays).
 pub mod array256 {

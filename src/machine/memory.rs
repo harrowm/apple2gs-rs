@@ -503,6 +503,7 @@ impl Hw {
             newvideo & 0x80 != 0 && slow[0x1_9D00 + line as usize] & 0x40 != 0
         });
         self.sound.advance(time);
+        self.adb.set_time(time);
         self.irq.irq() || self.adb.irq() || self.sound.doc.irq()
     }
 }

@@ -28,6 +28,11 @@ pub mod status {
 pub struct Adb {
     /// Bytes the micro has for the CPU to read from `$C026`.
     responses: VecDeque<u8>,
+    /// Machine time (master clock ticks) at which the byte at the head of `responses` reaches the
+    /// data register: the micro answers after a delay, one byte at a time.
+    ready_at: u64,
+    /// The machine time the CPU side last reported.
+    now: u64,
     /// The command being assembled and how many parameter bytes it still needs.
     command: Option<(u8, Vec<u8>, usize)>,
     /// Enable bits of the status register (the read/write ones).
@@ -57,6 +62,13 @@ pub struct Adb {
     pub unknown_commands: Vec<u8>,
 }
 
+/// Delay from a command being accepted to its first response byte, and between response bytes, in
+/// master clock ticks (about 0.5 ms and 0.1 ms). The ROM sends a command with interrupts masked
+/// and then polls for the answer with them masked; an answer that is there at once would be taken
+/// by the interrupt handler as soon as the send routine returns. *(verify)*
+const FIRST_BYTE_DELAY: u64 = 7_159;
+const NEXT_BYTE_DELAY: u64 = 1_432;
+
 /// Parameter bytes each microcontroller command takes, and what it answers.
 fn command_shape(cmd: u8) -> Option<(usize, &'static [u8])> {
     Some(match cmd {
@@ -68,7 +80,8 @@ fn command_shape(cmd: u8) -> Option<(usize, &'static [u8])> {
         0x09 | 0x0A => (2, &[0]),
         // Version number: 6 is the ROM 03 micro. *(verify)*
         0x0B => (0, &[6]),
-        0x0C | 0x0D => (0, &[0xFF, 0xFF]),
+        // Available character sets / keyboard layouts: the ROM reads one byte after each. *(verify)*
+        0x0C | 0x0D => (0, &[0x00]),
         0x0E | 0x10 => (0, &[]),
         0x0F => (1, &[]),
         _ => return None,
@@ -154,7 +167,20 @@ impl Adb {
 
     /// `$C026` read: the next response byte (or the last status if nothing is waiting).
     pub fn read_data(&mut self) -> u8 {
+        if !self.data_ready() {
+            return 0;
+        }
+        self.ready_at = self.now + NEXT_BYTE_DELAY;
         self.responses.pop_front().unwrap_or(0)
+    }
+
+    /// Tell the ADB what time it is (master clock ticks), so responses can arrive after a delay.
+    pub fn set_time(&mut self, now: u64) {
+        self.now = now;
+    }
+
+    fn data_ready(&self) -> bool {
+        !self.responses.is_empty() && self.now >= self.ready_at
     }
 
     /// `$C026` write: a command or a parameter byte.
@@ -188,7 +214,12 @@ impl Adb {
             _ => {}
         }
         if let Some((_, answer)) = command_shape(cmd) {
-            self.responses.extend(answer.iter().copied());
+            if !answer.is_empty() {
+                if self.responses.is_empty() {
+                    self.ready_at = self.now + FIRST_BYTE_DELAY;
+                }
+                self.responses.extend(answer.iter().copied());
+            }
         }
     }
 
@@ -202,7 +233,7 @@ impl Adb {
                 s |= status::MOUSE_X;
             }
         }
-        if !self.responses.is_empty() {
+        if self.data_ready() {
             s |= status::DATA_FULL;
         }
         if self.key & 0x80 != 0 {
@@ -229,7 +260,7 @@ impl Adb {
         if !self.mouse.is_empty() {
             s |= status::MOUSE_FULL;
         }
-        if !self.responses.is_empty() {
+        if self.data_ready() {
             s |= status::DATA_FULL;
         }
         if self.key & 0x80 != 0 {
@@ -293,9 +324,40 @@ mod tests {
     fn version_command_answers_in_the_data_register() {
         let mut adb = Adb::default();
         adb.write_data(0x0B);
+        assert_eq!(
+            adb.read_status() & status::DATA_FULL,
+            0,
+            "the micro takes a moment"
+        );
+        adb.set_time(FIRST_BYTE_DELAY);
         assert_ne!(adb.read_status() & status::DATA_FULL, 0);
         assert_eq!(adb.read_data(), 6);
         assert_eq!(adb.read_status() & status::DATA_FULL, 0);
+    }
+
+    #[test]
+    fn response_bytes_arrive_one_at_a_time_and_the_interrupt_waits_for_them() {
+        let mut adb = Adb::default();
+        adb.write_status(status::DATA_IRQ_EN);
+        adb.write_data(0x0B); // one byte
+        adb.write_data(0x0B); // and another behind it
+        assert!(!adb.irq(), "nothing yet");
+        adb.set_time(FIRST_BYTE_DELAY);
+        assert!(adb.irq());
+        assert_eq!(adb.read_data(), 6);
+        assert_eq!(
+            adb.read_status() & status::DATA_FULL,
+            0,
+            "the second byte is still coming"
+        );
+        assert_eq!(
+            adb.read_data(),
+            0,
+            "an early read gets nothing and keeps the byte"
+        );
+        adb.set_time(FIRST_BYTE_DELAY + NEXT_BYTE_DELAY);
+        assert_ne!(adb.read_status() & status::DATA_FULL, 0);
+        assert_eq!(adb.read_data(), 6);
     }
 
     #[test]
@@ -307,6 +369,7 @@ mod tests {
         }
         // The next byte starts a new command.
         adb.write_data(0x0B);
+        adb.set_time(FIRST_BYTE_DELAY);
         assert_eq!(adb.read_data(), 6);
     }
 
@@ -361,6 +424,7 @@ mod tests {
         // The data register is full while an answer waits, which the status shows.
         let mut adb = Adb::default();
         adb.write_data(0x0B);
+        adb.set_time(FIRST_BYTE_DELAY);
         assert_ne!(adb.read_status() & status::DATA_FULL, 0);
     }
 
