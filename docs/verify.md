@@ -27,3 +27,6 @@ first byte as X, which is what `adb.rs` follows.
 - Vector pulls always read ROM, even with LC RAM mapped (D16): confirmed only by the Tour and System 6 Installer booting; no document found (`memory.rs::cpu_read_vector`).
 - Mouse: units of `Event::MouseMoved` on macOS (points vs device counts) and the counts-per-pixel the IIGS expects (`bin/apple2gs.rs`, mouse speed slider); INTFLAG `$C046` bit 7 (mouse button) is not modelled; ADB micro mouse-enable modes are not modelled.
 - DOC output level and mix divisor; whether the Tour's tune is rendered at the right pitches (ear-check needed).
+
+- Slot-5 SmartPort entries at `$C50A`/`$C50D`: taken from `$C5FF = $0A` in ROM 03 and the demo's calls; the
+  routine at `$C50A` does `SEC; BCS`, so it is the ProDOS entry and `$C50D` (after a `CLC`) the SmartPort one. *(verify)*

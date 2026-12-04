@@ -17,6 +17,11 @@ pub const SLOT_ROM_BASE: u16 = 0xC700;
 /// The ProDOS block-device entry point; SmartPort is entry + 3.
 pub const PRODOS_ENTRY: u16 = 0xC7F0;
 pub const SMARTPORT_ENTRY: u16 = PRODOS_ENTRY + 3;
+/// The same two entry points in the IIGS's built-in slot 5 (the 3.5" drives), at `$C50A` and `$C50D`:
+/// the ROM's `$C5FF` holds `$0A`. Software that boots from a floppy, like the FTA demo Modulae, calls
+/// them directly, so they read and write the same units.
+pub const SLOT5_PRODOS_ENTRY: u16 = 0xC50A;
+pub const SLOT5_SMARTPORT_ENTRY: u16 = SLOT5_PRODOS_ENTRY + 3;
 
 /// SmartPort and ProDOS error codes.
 pub mod err {
@@ -344,6 +349,7 @@ impl SmartPort {
         mem: &mut impl Memory,
         regs: &mut CallRegs,
         inline: u32,
+        enumerates: bool,
     ) -> u32 {
         let raw = mem.read(inline);
         let extended = raw & 0x40 != 0;
@@ -353,7 +359,7 @@ impl SmartPort {
         for i in 0..ptr_len {
             list |= u32::from(mem.read(inline + 1 + i)) << (8 * i);
         }
-        let result = self.dispatch(mem, regs, command, extended, list);
+        let result = self.dispatch(mem, regs, command, extended, list, enumerates);
         finish(regs, result);
         1 + ptr_len
     }
@@ -365,6 +371,7 @@ impl SmartPort {
         command: u8,
         extended: bool,
         list: u32,
+        enumerates: bool,
     ) -> Result<(), u8> {
         let unit = mem.read(list + 1);
         let word = |mem: &dyn Memory, at: u32, n: u32| {
@@ -377,7 +384,7 @@ impl SmartPort {
             // STATUS
             0 => {
                 let code = mem.read(after);
-                let bytes = self.status(unit, code, extended)?;
+                let bytes = self.status(unit, code, extended, enumerates)?;
                 for (i, b) in bytes.iter().enumerate() {
                     mem.write(buffer + i as u32, *b);
                 }
@@ -402,11 +409,26 @@ impl SmartPort {
     }
 
     /// Status code 0 (device status), 3 (device information block) for a unit; unit 0 is the host.
-    fn status(&self, unit: u8, code: u8, extended: bool) -> Result<Vec<u8>, u8> {
+    /// `enumerates` is false for the slot-5 entry, which answers calls for a unit it is told about but
+    /// reports no devices, so GS/OS finds each image once (at slot 7) and not twice.
+    fn status(&self, unit: u8, code: u8, extended: bool, enumerates: bool) -> Result<Vec<u8>, u8> {
         if unit == 0 {
             return match code {
                 // Host status: number of devices, then interface details.
-                0 => Ok(vec![self.units.len() as u8, 0, 0, 0, 0, 0, 0, 0]),
+                0 => Ok(vec![
+                    if enumerates {
+                        self.units.len() as u8
+                    } else {
+                        0
+                    },
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                ]),
                 _ => Err(err::BAD_COMMAND),
             };
         }
@@ -668,7 +690,7 @@ mod tests {
         m.0[0x204] = block as u8;
         m.0[0x205] = (block >> 8) as u8;
         let mut r = regs();
-        let skip = sp.smartport_call(m, &mut r, 0x100);
+        let skip = sp.smartport_call(m, &mut r, 0x100, true);
         (r, skip)
     }
 
@@ -695,7 +717,7 @@ mod tests {
         m.0[0x202..0x206].copy_from_slice(&[0x00, 0x30, 0, 0]); // buffer
         m.0[0x206..0x20A].copy_from_slice(&[2, 0, 0, 0]); // block 2
         let mut r = regs();
-        let skip = sp.smartport_call(&mut m, &mut r, 0x100);
+        let skip = sp.smartport_call(&mut m, &mut r, 0x100, true);
         assert!(!r.carry);
         assert_eq!(skip, 5);
         assert_eq!(m.0[0x3000], 2);
@@ -714,15 +736,15 @@ mod tests {
         m.0[0x203] = 0x30;
         m.0[0x204] = 0;
         let mut r = regs();
-        sp.smartport_call(&mut m, &mut r, 0x100);
+        sp.smartport_call(&mut m, &mut r, 0x100, true);
         assert_eq!(m.0[0x3000], 1, "one device");
         assert_eq!(r.x, 8);
         m.0[0x201] = 1;
-        sp.smartport_call(&mut m, &mut r, 0x100);
+        sp.smartport_call(&mut m, &mut r, 0x100, true);
         assert_eq!(m.0[0x3000] & 0x80, 0x80, "block device");
         assert_eq!(m.0[0x3001], 10, "block count, low byte");
         m.0[0x204] = 3; // DIB
-        sp.smartport_call(&mut m, &mut r, 0x100);
+        sp.smartport_call(&mut m, &mut r, 0x100, true);
         assert_eq!(m.0[0x3004], 16);
         assert_eq!(&m.0[0x3005..0x300F], b"APPLE2GS-R");
     }

@@ -36,6 +36,13 @@ impl smartport::Memory for Hw {
     }
 }
 
+/// Which of the four disk entry points the CPU is at.
+#[derive(Clone, Copy)]
+struct DiskEntry {
+    slot5: bool,
+    smartport: bool,
+}
+
 impl Hw {
     fn prodos_call(&mut self, regs: &mut smartport::CallRegs) {
         let mut sp = std::mem::take(&mut self.smartport);
@@ -43,9 +50,14 @@ impl Hw {
         self.smartport = sp;
     }
 
-    fn smartport_call(&mut self, regs: &mut smartport::CallRegs, inline: u32) -> u32 {
+    fn smartport_call(
+        &mut self,
+        regs: &mut smartport::CallRegs,
+        inline: u32,
+        enumerates: bool,
+    ) -> u32 {
         let mut sp = std::mem::take(&mut self.smartport);
-        let skip = sp.smartport_call(self, regs, inline);
+        let skip = sp.smartport_call(self, regs, inline, enumerates);
         self.smartport = sp;
         skip
     }
@@ -85,8 +97,10 @@ impl Gs {
 
     /// Run one instruction; returns its length in CPU cycles.
     pub fn step(&mut self) -> u64 {
-        if self.hw.smartport.present() && self.at_disk_entry() {
-            return self.disk_call();
+        if self.hw.smartport.present()
+            && let Some(entry) = self.at_disk_entry()
+        {
+            return self.disk_call(entry);
         }
         self.cpu.step(&mut self.hw)
     }
@@ -100,18 +114,34 @@ impl Gs {
         self.hw.smartport.load(path, writable)
     }
 
-    /// Is the CPU about to execute the slot-7 ProDOS or SmartPort entry point?
-    fn at_disk_entry(&self) -> bool {
+    /// Is the CPU about to execute a ProDOS or SmartPort entry point that we answer? Slot 7 is our
+    /// own firmware page; slot 5 is the ROM's built-in 3.5" firmware, whose entries we take over
+    /// before the ROM code can reach the IWM (which is not emulated).
+    fn at_disk_entry(&self) -> Option<DiskEntry> {
         let r = &self.cpu.regs;
-        r.pbr == 0
-            && matches!(r.pc, smartport::PRODOS_ENTRY | smartport::SMARTPORT_ENTRY)
-            && matches!(self.hw.map(r.pc24(), false), memory::Target::CardRom(_))
+        if r.pbr != 0 {
+            return None;
+        }
+        let target = self.hw.map(r.pc24(), false);
+        let (slot5, smartport) = match r.pc {
+            smartport::PRODOS_ENTRY => (false, false),
+            smartport::SMARTPORT_ENTRY => (false, true),
+            smartport::SLOT5_PRODOS_ENTRY => (true, false),
+            smartport::SLOT5_SMARTPORT_ENTRY => (true, true),
+            _ => return None,
+        };
+        let present = if slot5 {
+            matches!(target, memory::Target::Rom { .. })
+        } else {
+            matches!(target, memory::Target::CardRom(_))
+        };
+        present.then_some(DiskEntry { slot5, smartport })
     }
 
     /// Perform a ProDOS or SmartPort call for the firmware stub, then return from it as its `RTS` would.
-    fn disk_call(&mut self) -> u64 {
+    fn disk_call(&mut self, entry: DiskEntry) -> u64 {
         use m65c816::flags::CARRY;
-        let smartport_call = self.cpu.regs.pc == smartport::SMARTPORT_ENTRY;
+        let smartport_call = entry.smartport;
         let r = &self.cpu.regs;
         let mut call = smartport::CallRegs {
             a: r.a,
@@ -153,7 +183,7 @@ impl Gs {
             }
         }
         if smartport_call {
-            resume += self.hw.smartport_call(&mut call, inline);
+            resume += self.hw.smartport_call(&mut call, inline, !entry.slot5);
         } else {
             self.hw.prodos_call(&mut call);
         }

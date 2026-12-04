@@ -33,3 +33,25 @@ See `decisions.md` for design choices and `verify.md` for facts to check against
   GUI's "New blank volume" copies them from the disk in unit 1 (they are identical on Disks 1 and 2). With
   them, the installed volume boots to the Finder desktop (checked headless, about 2 min emulated).
 - Disk writes go straight to the image file (D21), so `disk_run` installs persist with no flush step.
+
+## Modulae (FTA demo, 800K floppy image)
+Status: **does not run yet.** What the disk does, found by tracing it headless (no other emulator's source consulted):
+- Block 0 boots through our slot-7 device, then the demo's loader calls **slot 5** (`JSR $C50D`, the IIGS's
+  built-in 3.5" SmartPort) directly. That used to fall into the ROM's real 3.5" firmware, which needs the IWM,
+  so the demo printed "MODULAE Loading Error !". We now answer the slot-5 entry points (`$C50A` ProDOS, `$C50D`
+  SmartPort) with the same units; host status reports no devices there so GS/OS does not see each image twice.
+  With that, stage 1 reads its blocks (block 1 to `$0A00`, blocks 7-12 to `$9400-$9FFF`) and starts.
+- Stage 2 (`$9400`) checks that banks `$00-$0F` are distinct RAM (1 MB is enough; more RAM changes nothing),
+  replaces the ROM's `$E1:0000` toolbox/interrupt jump table with `CLC; RTL` stubs, clears the SHR screen and
+  then loads the rest of the disk with **its own track loader** (`$9899` and friends), which reads the ROM
+  3.5" driver's workspace in `$E1:0F2C-$0FCC` and calls slot-5 commands 3 and 4 with `$E1:0F90` set up. Nothing
+  is ever read from the disk after that, so the packed data it expects at `$0B:0000`, `$00:1000` and `$0A:0400`
+  is never there; the decompressor runs over zeros and the CPU jumps to `$1000` (zeros), a BRK storm in the ROM
+  handler, black screen.
+- Conclusion: Modulae needs the **real ROM 3.5" driver running against emulated IWM and a 3.5" drive** (GCR
+  tracks built from the image), not a firmware-level shortcut. That is the "5.25"/IWM" gap above, enlarged to
+  3.5" and bit level. Past that it will also want (a) **per-scan-line palette and SCB changes** (we render each
+  frame from the state at the end of it), (b) scan-line interrupts timed per line, and (c) the 32-oscillator DOC
+  driven hard (implemented from the datasheet, tested only lightly).
+- Next steps, in order: IWM + 3.5" drive with the ROM driver; per-line SHR rendering; DOC checks against the
+  demo's music.
