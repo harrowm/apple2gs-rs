@@ -53,6 +53,8 @@ struct App {
     menu_height: f32,
     /// File name of the floppy last put in the 3.5" drive, for the Disk menu.
     floppy_name: Option<String>,
+    /// Arrow keys act as a joystick on the game port (Option and Command are its buttons).
+    joystick: bool,
     /// The same for the two 5.25" drives.
     floppy525_names: [Option<String>; 2],
 }
@@ -437,6 +439,9 @@ impl App {
                             .text("mouse speed"),
                     );
                     ui.label("Click the screen to capture the mouse; F9 releases it.");
+                    ui.separator();
+                    ui.checkbox(&mut self.joystick, "Arrow keys are a joystick")
+                        .on_hover_text("Game port axes 0 and 1; the Option and Command keys are buttons 0 and 1.");
                 });
                 ui.menu_button("View", |ui| {
                     for (label, scale) in [("Window size 1x", 1.0), ("Window size 2x", 2.0)] {
@@ -678,25 +683,34 @@ impl eframe::App for App {
                         key: egui::Key::ArrowLeft,
                         pressed: true,
                         ..
-                    } => self.gs.hw.adb.key_down(0x08),
+                    } if !self.joystick => self.gs.hw.adb.key_down(0x08),
                     egui::Event::Key {
                         key: egui::Key::ArrowRight,
                         pressed: true,
                         ..
-                    } => self.gs.hw.adb.key_down(0x15),
+                    } if !self.joystick => self.gs.hw.adb.key_down(0x15),
                     egui::Event::Key {
                         key: egui::Key::ArrowUp,
                         pressed: true,
                         ..
-                    } => self.gs.hw.adb.key_down(0x0B),
+                    } if !self.joystick => self.gs.hw.adb.key_down(0x0B),
                     egui::Event::Key {
                         key: egui::Key::ArrowDown,
                         pressed: true,
                         ..
-                    } => self.gs.hw.adb.key_down(0x0A),
+                    } if !self.joystick => self.gs.hw.adb.key_down(0x0A),
                     _ => {}
                 }
             }
+            let gp = &mut self.gs.hw.gameport;
+            gp.connected = self.joystick;
+            let axis = |lo: egui::Key, hi: egui::Key| match (i.key_down(lo), i.key_down(hi)) {
+                (true, false) => 0,
+                (false, true) => 255,
+                _ => 127,
+            };
+            gp.axes[0] = axis(egui::Key::ArrowLeft, egui::Key::ArrowRight);
+            gp.axes[1] = axis(egui::Key::ArrowUp, egui::Key::ArrowDown);
             self.gs.hw.adb.buttons[0] = i.modifiers.alt;
             self.gs.hw.adb.buttons[1] = i.modifiers.command;
             for e in &i.events {
@@ -947,6 +961,7 @@ fn main() -> eframe::Result<()> {
         display_scale: 1.0,
         menu_height: MENU_HEIGHT_GUESS,
         floppy_name,
+        joystick: false,
         floppy525_names,
     };
     eframe::run_native(

@@ -237,3 +237,21 @@ fn a_power_cycle_puts_back_a_floppy_the_program_ejected() {
     );
     let _ = std::fs::remove_file(path);
 }
+
+#[test]
+fn paddle_timers_start_at_c070_and_buttons_read_at_c061() {
+    let mut h = hw();
+    h.gameport.connected = true;
+    h.gameport.axes = [200, 0, 0, 0];
+    h.gameport.buttons[0] = true;
+    assert_eq!(h.read(0x00_C061) & 0x80, 0x80, "button 0 down");
+    assert_eq!(h.read(0x00_C062) & 0x80, 0, "button 1 up");
+    h.read(0x00_C070); // start the timers
+    assert_eq!(h.read(0x00_C064) & 0x80, 0x80, "axis 0 still charging");
+    let mut count = 0;
+    while h.read(0x00_C064) & 0x80 != 0 {
+        count += 1;
+        assert!(count < 10_000, "the timer never finished");
+    }
+    assert!(count > 20, "took a while to time out: {count} reads");
+}

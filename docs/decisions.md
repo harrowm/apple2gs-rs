@@ -173,3 +173,7 @@ Mixed mode, page flips and mode changes part-way down the screen therefore appea
 Prince of Persia clears AN3 (`$C05E`) with 80COL off to make the screen change colour (slow-fall potion): in single
 hi-res this now ignores the high bit's half-dot delay, so orange and blue become violet and green. AN3 starts set at
 reset. This is the //e behaviour reported by others; the IIGS's own is unverified *(verify)*.
+
+D28: The game port is a `GamePort` of four axis timers (about 24 us plus 11 us per unit, so 2.8 ms full scale) started
+by `$C070`, and four buttons. Buttons 0 and 1 are ORed with the Open Apple/Option key inputs, as on the machine. With
+no joystick connected axes read as timed out (position 0). The UI maps arrow keys to axes 0 and 1 when asked.

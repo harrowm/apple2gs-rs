@@ -65,9 +65,18 @@ impl Hw {
                 0
             }
             // Buttons: bit 7 set when pressed ($C061 open apple, $C062 option, $C063 shift/mouse).
-            0x61..=0x63 => (self.adb.buttons[reg as usize - 0x61] as u8) << 7,
-            // Paddle and joystick axes always read as timed out.
-            0x60 | 0x64..=0x67 => 0,
+            // The game port's buttons 0 and 1 share the Open Apple and Option key inputs.
+            0x61..=0x63 => {
+                let n = reg as usize - 0x61;
+                ((self.adb.buttons[n] || self.gameport.buttons[n]) as u8) << 7
+            }
+            0x60 => (self.gameport.buttons[3] as u8) << 7,
+            // Paddle and joystick timers: bit 7 is set while the timer runs.
+            0x64..=0x67 => (self.gameport.axis_busy(reg as usize - 0x64, self.time) as u8) << 7,
+            0x70 => {
+                self.gameport.trigger(self.time);
+                self.bus_latch
+            }
             0x68 => self.sw.state_register(),
             // $C071-$C07F read the last ROM bank: the firmware's BRK/IRQ/NMI vector stubs live here.
             0x71..=0x7F => self.rom[self.rom.len() - 0x10000 + 0xC000 + reg as usize],
@@ -126,6 +135,7 @@ impl Hw {
             0x41 => self.irq.inten = value & 0x1F,
             0x47 => self.irq.clear_timer_flags(),
             0x68 => self.sw.set_state_register(value),
+            0x70 => self.gameport.trigger(self.time),
             0x80..=0x8F => self.sw.language_card(addr, false),
             0xE0..=0xEF => self.iwm.write(reg as u8 & 0xF, value, self.time),
             _ => {

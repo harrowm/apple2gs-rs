@@ -11,6 +11,7 @@ pub mod doc5503;
 pub mod drive35;
 pub mod drive525;
 mod font;
+pub mod gameport;
 pub mod gcr35;
 pub mod gcr525;
 pub mod interrupts;

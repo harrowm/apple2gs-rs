@@ -47,3 +47,5 @@ first byte as X, which is what `adb.rs` follows.
 - Hi-res with AN3 cleared and 80COL off: we drop the high-bit shift (orange/blue become violet/green), as reported for
   the //e and wanted by Prince of Persia's potion effect. Needs a real IIGS recording of that effect to confirm.
 - AN3 is set after reset (double hi-res off until a program clears it).
+
+- Game port: paddle timer 24 us + 11 us per unit is the usual figure; check against a program that calibrates it.
