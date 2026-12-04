@@ -156,3 +156,7 @@ The Hardware Reference puts refresh at about 8% for programs in RAM, one cycle a
 CPU runs ROM or the slow clock. `Hw::charge_access` adds one fast cycle (5 ticks) whenever a fast-RAM cycle starts
 after the refresh is due, then schedules the next 45 ticks later (about 9%). The phase relative to the scan line is
 not known, so it free-runs. Shadowed writes and slow-memory accesses are on the slow clock and never pay it.
+
+Amendment to D24: a refresh that falls due during a ROM or slow-clock cycle is absorbed there for free (the FPI refreshes
+alongside them); only fast-RAM and internal cycles pay. Calibrated against the cadence of Modulae's ring animation in a
+real-hardware recording: charging every cycle made it 4-8% too slow, charging none 12% too fast, this 4% too fast.

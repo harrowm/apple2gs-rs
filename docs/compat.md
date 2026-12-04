@@ -71,6 +71,15 @@ What the disk does, found by tracing it headless (no other emulator's source con
   register's bits 5:1 **plus one** (datasheet: 62 enables all 32, 34 slots), not bits 5:1. The demo's timer is then
   33 slots / (2^17/250) = 51.7 Hz and the beat period matches the recording within 0.2% (1.084 s vs 1.082 s over four
   beats). Stage 2 (ESC) plays other tracks than the segment I compared, so it is not yet checked.
+- **Effects timing vs the recording** (`examples/frame_metrics.rs`; the recording is not in the repo). A frame-by-frame
+  match is not possible: the ring text and its rotation angle depend on how long the intro has been running, and our
+  frames and the recording's never coincide. What can be compared is the *cadence*: the ring pauses between messages
+  at fixed points of the intro. In the recording the pauses are 18.75 s, 9.95 s and 18.7 s apart (centre to centre);
+  ours were 17.8 / 9.6 / 17.8 s with refresh only on fast-RAM cycles (5% fast), 19.5 / 10.7 / 19.7 s when refresh was
+  charged on every cycle (4-8% slow) and 16.5 / 9.0 / 16.5 s with no refresh at all (12% fast). The demo's speed depends
+  on the CPU's real speed, so this checks the timing model. Now: refresh is absorbed by ROM and slow-clock cycles
+  and costs a cycle on fast-RAM and internal cycles; ours are 18.0 / 9.6 / 18.0 s, about 4% fast. The rest is unexplained
+  (candidates: the refresh stall length, bus stalls we do not model).
 - Still to do: compare stage 2 track by track, compare the effects' timing with real hardware (we have none
   to hand), DMA/VGC bus stalls, the border.
 

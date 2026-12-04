@@ -313,16 +313,21 @@ impl Hw {
     /// happens in an unused part of the cycle. Together that costs fast-RAM programs about 9%
     /// (the Hardware Reference says about 8%).
     fn charge_access(&mut self, slow: bool, fast_ram: bool) {
-        if fast_ram && !slow && self.cpu_fast() && self.time >= self.refresh_due {
-            self.time += clock::FAST_CYCLE;
-            self.refresh_due = self.time + Self::REFRESH_TICKS - clock::FAST_CYCLE;
+        if self.time >= self.refresh_due {
+            if fast_ram && !slow && self.cpu_fast() {
+                self.time += clock::FAST_CYCLE;
+                self.refresh_due = self.time + Self::REFRESH_TICKS - clock::FAST_CYCLE;
+            } else {
+                // The refresh happens alongside this ROM or slow-clock cycle, for free.
+                self.refresh_due = self.time + Self::REFRESH_TICKS;
+            }
         }
         self.charge(slow);
     }
 
     /// A cycle with no bus access (fast, or one slow cycle in slow mode).
     pub(crate) fn charge_internal(&mut self) {
-        self.charge(false);
+        self.charge_access(false, true);
     }
 
     /// An interrupt-vector fetch (VPB low): always answered by the ROM, even when language-card RAM
