@@ -813,13 +813,16 @@ impl eframe::App for App {
         }
 
         if !self.paused {
-            // Max: run flat out for most of a frame (about 12 ms), in 1/60 s slices of emulated time.
+            // Max: run flat out for most of a frame, in 1/60 s slices of emulated time.
             let started = std::time::Instant::now();
             let slice = (clock::MASTER_HZ / 60.0) as u64;
             // Normal speed runs the whole frame at once; a fast setting (or Max) runs in slices until
             // the 12 ms budget is spent, so the window stays responsive and the readout shows what
             // the machine can really do.
             let mut left = ticks;
+            // Max spends most of the frame emulating (drawing and presenting cost about as much as
+            // 12 ms of emulation, which held it near 20x); the slider keeps the window lively.
+            let budget_ms = if self.max_speed { 60 } else { 12 };
             loop {
                 let n = if self.max_speed {
                     slice
@@ -833,7 +836,7 @@ impl eframe::App for App {
                     break;
                 }
                 let done = if self.max_speed { false } else { left == 0 };
-                if done || started.elapsed().as_millis() >= 12 {
+                if done || started.elapsed().as_millis() >= budget_ms {
                     break;
                 }
             }
