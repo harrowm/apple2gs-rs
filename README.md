@@ -47,6 +47,12 @@ The FTA demos Modulae and Nucleus run with `--floppy`; Nucleus needs 2 MB of RAM
 The first disk on the command line is the boot disk. `--floppy FILE` puts an 800K/400K image in the built-in
 3.5" drive instead (read-only, the ROM's own driver reads it), for demos that load raw tracks. The window has menus for running, disks, sound,
 hardware (RAM size, power cycle), input, view and debugging. F12 resets the machine, F9 releases the mouse, F11 is full screen.
+
+**Keys:** Delete and Backspace both send the IIgs delete code, Control-letter sends control codes, and Open Apple is
+Command on a Mac (Alt elsewhere) with Option as the Mac's Option key. The host's Caps Lock cannot be read, so Input > Caps Lock
+(on by default) makes typed letters capitals. Optional real text font: put `charrom.bin` beside the ROM
+(see `examples/charrom_from_dealer_disk.rs`).
+
 Disk images are changed in place: every block the emulated machine writes goes straight into the image
 file, so there is no save step and no "eject to save". That also means the Installer disks are modified if
 you let anything write to them, so **keep a copy of any image you care about**. Settings (speed, RAM size, volume and so on) are remembered
