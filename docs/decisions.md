@@ -160,3 +160,9 @@ not known, so it free-runs. Shadowed writes and slow-memory accesses are on the 
 Amendment to D24: a refresh that falls due during a ROM or slow-clock cycle is absorbed there for free (the FPI refreshes
 alongside them); only fast-RAM and internal cycles pay. Calibrated against the cadence of Modulae's ring animation in a
 real-hardware recording: charging every cycle made it 4-8% too slow, charging none 12% too fast, this 4% too fast.
+
+D26: Disk II (5.25") is modelled at the bit level through the same IWM as the 3.5" drive: `drive525.rs` (a four-phase
+stepper moving the head in half-tracks, the disk spinning continuously so the bit under the head is a function of
+time, 4 us bit cells) and `gcr525.rs` (6-and-2 track encoder; `.dsk`/`.do`, `.po`, `.nib`, `.woz` v1/v2 readers).
+`--floppy` and the Disk menu pick the drive kind from the image. Read-only for now. The ROM's slot-6 firmware is
+the oracle: `tests/disk525_boot.rs` boots synthetic DOS- and ProDOS-order images and the ROM loads the exact sector.

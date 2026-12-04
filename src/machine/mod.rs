@@ -9,8 +9,10 @@ pub mod clock;
 pub mod debug;
 pub mod doc5503;
 pub mod drive35;
+pub mod drive525;
 mod font;
 pub mod gcr35;
+pub mod gcr525;
 pub mod interrupts;
 mod io;
 pub mod iwm;
@@ -65,6 +67,14 @@ impl Hw {
     }
 }
 
+/// Which floppy drive an image went into.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FloppySlot {
+    ThreeFive,
+    /// 5.25" drive 0 or 1 (slot 6 drives 1 and 2).
+    FiveTwentyFive(usize),
+}
+
 /// A whole Apple IIGS: the 65C816 and the rest of the machine.
 pub struct Gs {
     pub cpu: Cpu<W65C816>,
@@ -72,6 +82,12 @@ pub struct Gs {
     /// The image last put in the 3.5" drive, as it was before the program ran. Some demos eject their
     /// own disk once loaded; a power cycle puts it back, as the user would.
     floppy35: Option<Vec<u8>>,
+    /// The same for the two 5.25" drives: the file's bytes and its extension.
+    floppy525: [Option<(Vec<u8>, String)>; 2],
+}
+
+fn bytes_and_ext(bytes: Vec<u8>, ext: String) -> (Vec<u8>, String) {
+    (bytes, ext)
 }
 
 impl Gs {
@@ -82,6 +98,7 @@ impl Gs {
             cpu: Cpu::new(),
             hw: Hw::new(rom, ram_kb)?,
             floppy35: None,
+            floppy525: [None, None],
         };
         gs.reset();
         Ok(gs)
@@ -105,6 +122,13 @@ impl Gs {
     pub fn power_cycle(&mut self) {
         if let Some(image) = self.floppy35.clone() {
             self.hw.iwm.insert35(0, image);
+        }
+        for (n, f) in self.floppy525.clone().into_iter().enumerate() {
+            if let Some((bytes, ext)) = f
+                && let Ok(disk) = gcr525::parse_image(&bytes, &ext)
+            {
+                self.hw.iwm.insert525(n, disk);
+            }
         }
         self.reset();
     }
@@ -141,6 +165,39 @@ impl Gs {
             Ok(())
         } else {
             Err(format!("{len} bytes is not a 400K or 800K disk"))
+        }
+    }
+
+    /// Put a 5.25" disk image (`.dsk`, `.do`, `.po`, `.nib` or `.woz`) in slot-6 drive `drive` (0 or 1).
+    pub fn insert_disk525(&mut self, path: &std::path::Path, drive: usize) -> Result<(), String> {
+        let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+        let ext = path
+            .extension()
+            .map_or(String::new(), |e| e.to_string_lossy().to_lowercase());
+        let disk = gcr525::parse_image(&bytes, &ext)?;
+        self.hw.iwm.insert525(drive, disk);
+        self.floppy525[drive & 1] = Some(bytes_and_ext(bytes, ext));
+        Ok(())
+    }
+
+    /// Put a floppy image in the first free drive of the right kind: 140K/WOZ/NIB images go in a
+    /// 5.25" drive, 400K/800K images in the 3.5" drive.
+    pub fn insert_floppy(&mut self, path: &std::path::Path) -> Result<FloppySlot, String> {
+        let len = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
+        let woz = std::fs::read(path)
+            .map(|b| b.starts_with(b"WOZ"))
+            .unwrap_or(false);
+        let is525 = woz
+            || len == gcr525::DISK_BYTES as u64
+            || len == gcr525::NIB_BYTES as u64
+            || len == gcr525::DISK_BYTES as u64 + 64;
+        if is525 {
+            let drive = usize::from(self.hw.iwm.drives525[0].disk.is_some());
+            self.insert_disk525(path, drive)?;
+            Ok(FloppySlot::FiveTwentyFive(drive))
+        } else {
+            self.insert_disk35(path)?;
+            Ok(FloppySlot::ThreeFive)
         }
     }
 

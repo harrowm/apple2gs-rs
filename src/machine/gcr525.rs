@@ -1,0 +1,445 @@
+//! Disk II (5.25") track data: the 6-and-2 group-code recording that DOS 3.3 and ProDOS use, built
+//! as a stream of bits for the drive to pass under the head, plus readers for the image formats.
+//!
+//! A 16-sector track is: a gap of self-sync bytes (`FF` followed by two zero bits, ten bits each), then
+//! for each sector an *address field* (`D5 AA 96`, volume, track, sector and checksum, each as two
+//! "4-and-4" bytes, then `DE AA EB`), a short gap, a *data field* (`D5 AA AD`, 342 six-bit values
+//! chained by XOR and written through a table of 64 legal bytes, a checksum value, `DE AA EB`) and
+//! another gap. The 256 data bytes become 86 values carrying the low two bits of each byte (bit-swapped,
+//! three bytes per value) followed by 256 values holding the top six bits. *(verify against a real
+//! disk: the order of the 86 low-bit values; checked here only against the ROM's own boot code.)*
+//!
+//! Image formats: `.dsk`/`.do` (DOS sector order), `.po` (ProDOS order), `.nib` (raw nibbles) and
+//! `.woz` (bit-accurate, WOZ 1 and 2; the format is documented by its author).
+
+/// The 64 bytes a disk may hold in a data field (every one has its top bit set and no more than two
+/// zero bits in a row).
+pub const WRITE_TABLE: [u8; 64] = [
+    0x96, 0x97, 0x9A, 0x9B, 0x9D, 0x9E, 0x9F, 0xA6, 0xA7, 0xAB, 0xAC, 0xAD, 0xAE, 0xAF, 0xB2, 0xB3,
+    0xB4, 0xB5, 0xB6, 0xB7, 0xB9, 0xBA, 0xBB, 0xBC, 0xBD, 0xBE, 0xBF, 0xCB, 0xCD, 0xCE, 0xCF, 0xD3,
+    0xD6, 0xD7, 0xD9, 0xDA, 0xDB, 0xDC, 0xDD, 0xDE, 0xDF, 0xE5, 0xE6, 0xE7, 0xE9, 0xEA, 0xEB, 0xEC,
+    0xED, 0xEE, 0xEF, 0xF2, 0xF3, 0xF4, 0xF5, 0xF6, 0xF7, 0xF9, 0xFA, 0xFB, 0xFC, 0xFD, 0xFE, 0xFF,
+];
+
+/// Tracks on a standard disk.
+pub const TRACKS: usize = 35;
+/// Bytes in a 16-sector track image.
+pub const TRACK_BYTES: usize = 16 * 256;
+/// Size of a 140K `.dsk`, `.do` or `.po` image.
+pub const DISK_BYTES: usize = TRACKS * TRACK_BYTES;
+/// Size of a `.nib` image: 35 tracks of 6656 nibbles.
+pub const NIB_BYTES: usize = TRACKS * 6656;
+
+/// Physical sector holding DOS logical sector `n`.
+const DOS_TO_PHYSICAL: [usize; 16] = [0, 13, 11, 9, 7, 5, 3, 1, 14, 12, 10, 8, 6, 4, 2, 15];
+/// Physical sector holding ProDOS logical sector `n`.
+const PRODOS_TO_PHYSICAL: [usize; 16] = [0, 2, 4, 6, 8, 10, 12, 14, 1, 3, 5, 7, 9, 11, 13, 15];
+
+/// How the sectors of a `.dsk`-sized image are ordered in the file.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Order {
+    Dos,
+    ProDos,
+}
+
+/// Append a byte as eight bits, most significant first.
+fn push_byte(bits: &mut Vec<bool>, b: u8) {
+    for i in (0..8).rev() {
+        bits.push(b >> i & 1 != 0);
+    }
+}
+
+/// Append `n` self-sync bytes: `FF` plus two zero bits.
+fn push_sync(bits: &mut Vec<bool>, n: usize) {
+    for _ in 0..n {
+        push_byte(bits, 0xFF);
+        bits.push(false);
+        bits.push(false);
+    }
+}
+
+/// Append a value as two "4-and-4" bytes (odd bits then even bits, each with the clock bits set).
+fn push_4and4(bits: &mut Vec<bool>, v: u8) {
+    push_byte(bits, v >> 1 | 0xAA);
+    push_byte(bits, v | 0xAA);
+}
+
+/// The 342 six-bit values for a 256-byte sector, before the XOR chain.
+fn prenibble(data: &[u8]) -> [u8; 342] {
+    let mut v = [0u8; 342];
+    let swap = |x: u8| (x & 1) << 1 | (x >> 1 & 1);
+    for i in 0..86 {
+        let mut low = swap(data[i] & 3);
+        low |= swap(data[i + 86] & 3) << 2;
+        if i + 172 < 256 {
+            low |= swap(data[i + 172] & 3) << 4;
+        }
+        v[i] = low;
+    }
+    for i in 0..256 {
+        v[86 + i] = data[i] >> 2;
+    }
+    v
+}
+
+/// Encode one sector (the 256 bytes in `data`) as its address and data fields.
+fn push_sector(bits: &mut Vec<bool>, volume: u8, track: u8, sector: u8, data: &[u8]) {
+    for b in [0xD5, 0xAA, 0x96] {
+        push_byte(bits, b);
+    }
+    push_4and4(bits, volume);
+    push_4and4(bits, track);
+    push_4and4(bits, sector);
+    push_4and4(bits, volume ^ track ^ sector);
+    for b in [0xDE, 0xAA, 0xEB] {
+        push_byte(bits, b);
+    }
+    push_sync(bits, 6);
+    for b in [0xD5, 0xAA, 0xAD] {
+        push_byte(bits, b);
+    }
+    let values = prenibble(data);
+    let mut prev = 0u8;
+    for &v in &values {
+        push_byte(bits, WRITE_TABLE[usize::from(v ^ prev)]);
+        prev = v;
+    }
+    push_byte(bits, WRITE_TABLE[usize::from(prev)]);
+    for b in [0xDE, 0xAA, 0xEB] {
+        push_byte(bits, b);
+    }
+}
+
+/// Build the bit stream of track `track` of a 140K image in the given sector order.
+pub fn build_track(image: &[u8], order: Order, track: usize, volume: u8) -> Vec<bool> {
+    let table = match order {
+        Order::Dos => &DOS_TO_PHYSICAL,
+        Order::ProDos => &PRODOS_TO_PHYSICAL,
+    };
+    // Physical sector -> the 256 bytes of the file that go in it.
+    let mut by_physical = [0usize; 16];
+    for (logical, &phys) in table.iter().enumerate() {
+        by_physical[phys] = track * TRACK_BYTES + logical * 256;
+    }
+    let mut bits = Vec::with_capacity(51_000);
+    push_sync(&mut bits, 16);
+    for (sector, &at) in by_physical.iter().enumerate() {
+        push_sector(
+            &mut bits,
+            volume,
+            track as u8,
+            sector as u8,
+            &image[at..at + 256],
+        );
+        push_sync(&mut bits, 19);
+    }
+    bits
+}
+
+/// Turn a raw nibble track (as in a `.nib` file) into bits.
+fn nibbles_to_bits(nibbles: &[u8]) -> Vec<bool> {
+    let mut bits = Vec::with_capacity(nibbles.len() * 8);
+    for &b in nibbles {
+        push_byte(&mut bits, b);
+    }
+    bits
+}
+
+/// A disk as a set of tracks of bits, and which track each quarter-track position reads. This is
+/// the shape of a WOZ file; the simpler formats are converted to it on insertion.
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct Disk525 {
+    pub tracks: Vec<Vec<bool>>,
+    /// For quarter-track position 0..160, the index in `tracks` (or none).
+    pub quarter: Vec<Option<usize>>,
+    pub write_protected: bool,
+}
+
+impl Disk525 {
+    /// The bits under the head at half-track `half` (0 is track 0, 2 is track 1, ...).
+    pub fn bits_at(&self, half: usize) -> &[bool] {
+        match self.quarter.get(half * 2).copied().flatten() {
+            Some(i) => &self.tracks[i],
+            None => &[],
+        }
+    }
+
+    /// A 140K image in DOS or ProDOS order.
+    pub fn from_sectors(image: &[u8], order: Order) -> Option<Disk525> {
+        if image.len() != DISK_BYTES {
+            return None;
+        }
+        let mut d = Disk525 {
+            quarter: vec![None; 160],
+            write_protected: true,
+            ..Disk525::default()
+        };
+        for t in 0..TRACKS {
+            d.tracks.push(build_track(image, order, t, 254));
+            d.quarter[4 * t] = Some(t);
+        }
+        Some(d)
+    }
+
+    /// A `.nib` image.
+    pub fn from_nib(image: &[u8]) -> Option<Disk525> {
+        if image.len() != NIB_BYTES {
+            return None;
+        }
+        let mut d = Disk525 {
+            quarter: vec![None; 160],
+            write_protected: true,
+            ..Disk525::default()
+        };
+        for t in 0..TRACKS {
+            d.tracks
+                .push(nibbles_to_bits(&image[t * 6656..(t + 1) * 6656]));
+            d.quarter[4 * t] = Some(t);
+        }
+        Some(d)
+    }
+
+    /// A WOZ 1 or WOZ 2 image of a 5.25" disk.
+    pub fn from_woz(image: &[u8]) -> Result<Disk525, String> {
+        let magic = image.get(..4).ok_or("too short for a WOZ file")?;
+        let version = match magic {
+            b"WOZ1" => 1,
+            b"WOZ2" => 2,
+            _ => return Err("not a WOZ file".into()),
+        };
+        if image.get(4..8) != Some(&[0xFF, 0x0A, 0x0D, 0x0A]) {
+            return Err("damaged WOZ header".into());
+        }
+        let (mut tmap, mut trks, mut info) = (None, None, None);
+        let mut at = 12;
+        while at + 8 <= image.len() {
+            let id = &image[at..at + 4];
+            let size = u32::from_le_bytes(image[at + 4..at + 8].try_into().unwrap()) as usize;
+            let body = image
+                .get(at + 8..at + 8 + size)
+                .ok_or("a WOZ chunk runs past the end of the file")?;
+            match id {
+                b"INFO" => info = Some(body),
+                b"TMAP" => tmap = Some(body),
+                b"TRKS" => trks = Some(body),
+                _ => {}
+            }
+            at += 8 + size;
+        }
+        let (info, tmap, trks) = (
+            info.ok_or("no INFO chunk")?,
+            tmap.ok_or("no TMAP chunk")?,
+            trks.ok_or("no TRKS chunk")?,
+        );
+        if info.get(1) == Some(&2) {
+            return Err("this WOZ image is for a 3.5\" drive".into());
+        }
+        let mut d = Disk525 {
+            quarter: vec![None; 160],
+            write_protected: true,
+            ..Disk525::default()
+        };
+        // Track index in the file -> index in `d.tracks`, so each is decoded once.
+        let mut made: Vec<Option<usize>> = vec![None; 160];
+        for (q, &entry) in tmap.iter().take(160).enumerate() {
+            if entry == 0xFF {
+                continue;
+            }
+            let entry = usize::from(entry);
+            if made[entry].is_none() {
+                let bits = if version == 2 {
+                    let e = trks.get(entry * 8..entry * 8 + 8).ok_or("bad TRKS entry")?;
+                    let block = usize::from(u16::from_le_bytes([e[0], e[1]]));
+                    let count = u32::from_le_bytes(e[4..8].try_into().unwrap()) as usize;
+                    // Block numbers are from the start of the file.
+                    let start = block * 512;
+                    let bytes = image
+                        .get(start..start + count.div_ceil(8))
+                        .ok_or("a WOZ track runs past the end of the file")?;
+                    unpack(bytes, count)
+                } else {
+                    // WOZ 1: 6656-byte records, the bit count at offset 6648.
+                    let start = entry * 6656;
+                    let rec = trks.get(start..start + 6656).ok_or("bad TRKS record")?;
+                    let count = usize::from(u16::from_le_bytes([rec[6648], rec[6649]]));
+                    unpack(&rec[..6646.min(count.div_ceil(8))], count)
+                };
+                made[entry] = Some(d.tracks.len());
+                d.tracks.push(bits);
+            }
+            d.quarter[q] = made[entry];
+        }
+        Ok(d)
+    }
+}
+
+/// `count` bits from `bytes`, most significant bit first.
+fn unpack(bytes: &[u8], count: usize) -> Vec<bool> {
+    (0..count)
+        .map(|i| bytes[i / 8] >> (7 - i % 8) & 1 != 0)
+        .collect()
+}
+
+/// Read an image file's bytes as a disk, from its contents and its file extension (lower case).
+pub fn parse_image(bytes: &[u8], extension: &str) -> Result<Disk525, String> {
+    if bytes.starts_with(b"WOZ") {
+        return Disk525::from_woz(bytes);
+    }
+    let bad = || format!("{} bytes is not a 5.25\" disk image", bytes.len());
+    match extension {
+        "po" => Disk525::from_sectors(bytes, Order::ProDos).ok_or_else(bad),
+        "nib" => Disk525::from_nib(bytes).ok_or_else(bad),
+        _ => Disk525::from_sectors(bytes, Order::Dos)
+            .or_else(|| Disk525::from_nib(bytes))
+            .ok_or_else(bad),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_write_table_holds_64_legal_nibbles() {
+        let mut sorted = WRITE_TABLE;
+        sorted.sort_unstable();
+        assert!(
+            sorted.windows(2).all(|w| w[0] < w[1]),
+            "distinct and ascending"
+        );
+        for b in WRITE_TABLE {
+            assert!(b & 0x80 != 0);
+            let triples = (0..6).filter(|i| (b >> i) & 7 == 0).count();
+            assert_eq!(triples, 0, "{b:02X} has three zero bits in a row");
+            let pairs = (0..7).filter(|i| (b >> i) & 3 == 0).count();
+            assert!(pairs <= 1, "{b:02X} has two pairs of adjacent zeros");
+        }
+        assert!(!WRITE_TABLE.contains(&0xD5) && !WRITE_TABLE.contains(&0xAA));
+    }
+
+    /// Decode a track's bits back to bytes the way the controller does: shift until the top bit is set.
+    fn bytes_of(bits: &[bool]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut shift = 0u8;
+        for &b in bits {
+            shift = shift << 1 | u8::from(b);
+            if shift & 0x80 != 0 {
+                out.push(shift);
+                shift = 0;
+            }
+        }
+        out
+    }
+
+    /// Undo `prenibble` for the data field that starts after `D5 AA AD` at `at`.
+    fn decode_data(bytes: &[u8], at: usize) -> Vec<u8> {
+        let mut prev = 0u8;
+        let mut v = [0u8; 342];
+        for (i, slot) in v.iter_mut().enumerate() {
+            let n = WRITE_TABLE
+                .iter()
+                .position(|&t| t == bytes[at + i])
+                .expect("legal nibble") as u8;
+            prev ^= n;
+            *slot = prev;
+        }
+        let check = WRITE_TABLE
+            .iter()
+            .position(|&t| t == bytes[at + 342])
+            .expect("legal checksum nibble") as u8;
+        assert_eq!(check, prev, "checksum");
+        let swap = |x: u8| (x & 1) << 1 | (x >> 1 & 1);
+        (0..256)
+            .map(|i| v[86 + i] << 2 | swap(v[i % 86] >> (2 * (i / 86)) & 3))
+            .collect()
+    }
+
+    #[test]
+    fn a_dos_ordered_track_decodes_to_the_image() {
+        let image: Vec<u8> = (0..DISK_BYTES).map(|i| (i * 7 + i / 256) as u8).collect();
+        let bits = build_track(&image, Order::Dos, 3, 254);
+        assert!(
+            (49_000..52_000).contains(&bits.len()),
+            "{} bits",
+            bits.len()
+        );
+        let bytes = bytes_of(&bits);
+        let mut found = [false; 16];
+        let mut i = 0;
+        while i + 3 < bytes.len() {
+            if bytes[i..i + 3] == [0xD5, 0xAA, 0x96] {
+                let unfour = |a: u8, b: u8| (a << 1 | 1) & b;
+                let track = unfour(bytes[i + 5], bytes[i + 6]);
+                let sector = unfour(bytes[i + 7], bytes[i + 8]) as usize;
+                assert_eq!(track, 3);
+                let d = (i..i + 60)
+                    .find(|&k| bytes[k..k + 3] == [0xD5, 0xAA, 0xAD])
+                    .expect("a data field follows");
+                let data = decode_data(&bytes, d + 3);
+                let logical = DOS_TO_PHYSICAL.iter().position(|&p| p == sector).unwrap();
+                assert_eq!(
+                    data,
+                    &image[3 * TRACK_BYTES + logical * 256..][..256],
+                    "physical sector {sector}"
+                );
+                found[sector] = true;
+                i = d + 3 + 343;
+            } else {
+                i += 1;
+            }
+        }
+        assert!(found.iter().all(|&f| f), "all 16 sectors present");
+    }
+
+    #[test]
+    fn prodos_order_puts_block_halves_in_their_own_sectors() {
+        // ProDOS logical sector 1 lives in physical sector 2.
+        assert_eq!(PRODOS_TO_PHYSICAL[1], 2);
+        assert_eq!(DOS_TO_PHYSICAL[1], 13);
+        for t in [&DOS_TO_PHYSICAL, &PRODOS_TO_PHYSICAL] {
+            let mut s = *t;
+            s.sort_unstable();
+            assert_eq!(s, std::array::from_fn(|i| i), "a permutation");
+        }
+    }
+
+    #[test]
+    fn nibble_images_and_woz_files_load() {
+        let nib = vec![0xFF; NIB_BYTES];
+        let d = parse_image(&nib, "nib").unwrap();
+        assert_eq!(d.bits_at(2).len(), 6656 * 8);
+        assert!(d.bits_at(1).is_empty(), "no data at a half track");
+        assert!(parse_image(&[0; 100], "dsk").is_err());
+
+        // A minimal WOZ 2 file: one track of 16 bits, `D5 AA`.
+        let mut woz = b"WOZ2".to_vec();
+        woz.extend_from_slice(&[0xFF, 0x0A, 0x0D, 0x0A, 0, 0, 0, 0]);
+        let mut info = vec![0u8; 60];
+        info[0] = 2;
+        info[1] = 1;
+        woz.extend_from_slice(b"INFO");
+        woz.extend_from_slice(&60u32.to_le_bytes());
+        woz.extend_from_slice(&info);
+        let mut tmap = vec![0xFFu8; 160];
+        tmap[0] = 0;
+        woz.extend_from_slice(b"TMAP");
+        woz.extend_from_slice(&160u32.to_le_bytes());
+        woz.extend_from_slice(&tmap);
+        let mut trks = vec![0u8; 1280 + 512];
+        // Entry 0: starts at block 3 (byte 1536 of the file), 16 bits.
+        woz.extend_from_slice(b"TRKS");
+        woz.extend_from_slice(&(trks.len() as u32).to_le_bytes());
+        let trks_start = woz.len();
+        let data_block = (trks_start + 1280).div_ceil(512);
+        trks[..2].copy_from_slice(&(data_block as u16).to_le_bytes());
+        trks[2..4].copy_from_slice(&1u16.to_le_bytes());
+        trks[4..8].copy_from_slice(&16u32.to_le_bytes());
+        woz.extend_from_slice(&trks);
+        // Pad so the block boundary falls where the entry says, then store the bits there.
+        woz.resize(data_block * 512 + 512, 0);
+        woz[data_block * 512] = 0xD5;
+        woz[data_block * 512 + 1] = 0xAA;
+        let d = Disk525::from_woz(&woz).unwrap();
+        assert_eq!(bytes_of(d.bits_at(0)), [0xD5, 0xAA]);
+    }
+}

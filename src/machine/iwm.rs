@@ -12,9 +12,12 @@
 //!
 //! With Q7 and Q6 both set, a write goes to the mode register while the motor is off, or to the
 //! data register while it is on. With `$C031` bit 6 set the lines drive the 3.5" drives in
-//! `drive35.rs`: the read shifter assembles bytes from the bit stream passing under the head.
+//! `drive35.rs`; with it clear they drive the Disk II drives in `drive525.rs`. Either way the read
+//! shifter assembles bytes from the bit stream passing under the head.
 
 use super::drive35::{Disk35, Drive35};
+use super::drive525::Drive525;
+use super::gcr525::Disk525;
 
 /// Ticks of the 14M clock for one bit cell: 4 us (Disk II speed), or 2 us in the mode register's fast mode.
 fn bit_cell_ticks(mode: u8) -> u64 {
@@ -38,6 +41,8 @@ pub struct Iwm {
     pub disk_reg: u8,
     /// The two 3.5" drives.
     pub drives: [Drive35; 2],
+    /// The two 5.25" drives (slot 6 drives 1 and 2).
+    pub drives525: [Drive525; 2],
     /// Read shifter: the bits shifted in so far, and the bit cell it has been run up to.
     shift: u8,
     read_bit: u64,
@@ -61,8 +66,10 @@ impl Iwm {
         for d in &mut drives {
             d.reset();
         }
+        let drives525 = std::mem::take(&mut self.drives525);
         *self = Iwm {
             drives,
+            drives525,
             ..Iwm::default()
         };
     }
@@ -79,6 +86,10 @@ impl Iwm {
                     let function = self.function();
                     let drive = self.drive2 as usize;
                     self.drives[drive].control(function, now);
+                }
+                if !self.three_five() && self.motor {
+                    let phases = self.phases;
+                    self.drives525[self.drive2 as usize].set_phases(&phases);
                 }
             }
             4 => self.motor = on,
@@ -131,6 +142,16 @@ impl Iwm {
         }
     }
 
+    /// Put a 5.25" disk in drive `n` (0 or 1).
+    pub fn insert525(&mut self, n: usize, disk: Disk525) {
+        self.drives525[n & 1].insert(disk);
+    }
+
+    /// Does either 5.25" drive hold a disk?
+    pub fn has_disk525(&self) -> bool {
+        self.drives525.iter().any(|d| d.disk.is_some())
+    }
+
     /// Does either 3.5" drive hold a disk? (Then the ROM's own driver is used rather than a hook.)
     pub fn has_disk35(&self) -> bool {
         self.drives.iter().any(|d| d.disk.is_some())
@@ -139,12 +160,19 @@ impl Iwm {
     /// Run the read shifter up to `now`, shifting in the bits that passed under the head.
     fn run_reader(&mut self, now: u64) {
         let d = self.drive2 as usize;
-        if !(self.three_five() && self.motor && self.drives[d].is_spinning()) {
+        let three_five = self.three_five();
+        if !self.motor || (three_five && !self.drives[d].is_spinning()) {
             return;
         }
-        let drive = &mut self.drives[d];
-        let at = drive.bit_number(now);
-        let len = drive.track_bits().len() as u64;
+        // The bit cell passing under the head now, and the track's bits.
+        let (at, bits): (u64, &[bool]) = if three_five {
+            let drive = &mut self.drives[d];
+            let at = drive.bit_number(now);
+            (at, drive.track_bits())
+        } else {
+            (Drive525::bit_number(now), self.drives525[d].track_bits())
+        };
+        let len = bits.len() as u64;
         if len == 0 {
             return;
         }
@@ -153,7 +181,6 @@ impl Iwm {
             self.read_bit = at;
             self.shift = 0;
         }
-        let bits = drive.track_bits();
         while self.read_bit < at {
             let bit = bits[(self.read_bit % len) as usize];
             self.read_bit += 1;
@@ -191,6 +218,9 @@ impl Iwm {
         let sense = if self.three_five() && self.motor {
             let function = self.function();
             self.drives[self.drive2 as usize].status(function, now)
+        } else if !self.three_five() {
+            // The 5.25" drive's sense line is its write-protect switch.
+            self.drives525[self.drive2 as usize].write_protected()
         } else {
             true
         };
@@ -324,5 +354,43 @@ mod tests {
             bytes.windows(3).any(|w| w == [0xD5, 0xAA, 0xAD]),
             "a data mark went by"
         );
+    }
+
+    #[test]
+    fn a_5_25_inch_drive_hands_the_program_the_disk_bytes_and_steps() {
+        let mut iwm = Iwm::default();
+        let image: Vec<u8> = (0..crate::machine::gcr525::DISK_BYTES)
+            .map(|i| (i / 256) as u8)
+            .collect();
+        let disk = Disk525::from_sectors(&image, crate::machine::gcr525::Order::Dos).unwrap();
+        iwm.insert525(0, disk);
+        iwm.access(0x9, 0); // motor on, drive 1 (disk_reg bit 6 clear: 5.25")
+        iwm.access(0xC, 0); // Q6 off, Q7 off: read data
+        let mut bytes = Vec::new();
+        let mut t = 100;
+        while t < 14_318_182 / 4 {
+            t += 40;
+            let v = iwm.access(0xC, t);
+            if v & 0x80 != 0 {
+                bytes.push(v);
+            }
+        }
+        assert!(
+            bytes.windows(3).any(|w| w == [0xD5, 0xAA, 0x96]),
+            "address mark"
+        );
+        assert!(
+            bytes.windows(3).any(|w| w == [0xD5, 0xAA, 0xAD]),
+            "data mark"
+        );
+        // Step in two half-tracks: phase 1 then 2 (the head starts on phase 0).
+        iwm.access(0x3, t); // phase 1 on
+        iwm.access(0x2, t); // phase 1 off
+        iwm.access(0x5, t); // phase 2 on
+        iwm.access(0x4, t);
+        assert_eq!(iwm.drives525[0].half_track(), 2, "one track in");
+        // Write protect reads as the sense bit.
+        iwm.access(0xD, t);
+        assert_ne!(iwm.read(t) & 0x80, 0, "disks are write protected");
     }
 }

@@ -14,7 +14,7 @@ fn main() {
         .unwrap_or(1024);
     let mut gs = Gs::new(rom, kb).unwrap();
     if std::env::var("DRIVE35").is_ok() {
-        gs.insert_disk35(std::path::Path::new(&disk)).unwrap();
+        gs.insert_floppy(std::path::Path::new(&disk)).unwrap();
     } else {
         gs.insert_disk(std::path::Path::new(&disk), false).unwrap();
     }

@@ -37,3 +37,9 @@ first byte as X, which is what `adb.rs` follows.
 - DOC `$E0` keeps the last interrupting oscillator number after it is read (bit 7 = IRQ line); inferred from what the Modulae demo's handler needs, not documented (`doc5503.rs::read_interrupt`).
 - Fast-RAM refresh: period 50 ticks and one fast cycle each are from the Hardware Reference's 3.5 us and about 8%; the phase against the video line is unknown (`memory.rs::charge_access`).
 - DOC oscillator count = `$E1` bits 5:1 plus one (reset value 0 = one oscillator): from the datasheet's "62 enables all 32" and confirmed by the tempo of a real-hardware recording of Modulae (`doc5503.rs::active`).
+
+- Disk II: the DOS and ProDOS sector-order tables (`gcr525.rs`) are from memory of the published tables and are checked
+  only for sector 0 (the ROM boots it); check another sector against a real DOS 3.3 or ProDOS disk.
+- Disk II: the order of the 86 low-bit values in the data field is confirmed only by the ROM decoding sector 0.
+- Disk II: head stepping model (one half-track per phase step, neighbour magnet wins) and the 4 us bit cell with no
+  separate rpm; timing-critical copy protection may need the real rotation speed. No motor spin-up delay.

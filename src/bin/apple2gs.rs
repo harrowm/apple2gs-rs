@@ -2,7 +2,7 @@
 //!
 //! Runs the emulator in real time, shows the 640x400 frame, forwards typed keys, and plays audio.
 use apple2gs_rs::machine::debug::Stop;
-use apple2gs_rs::machine::{Gs, clock, video};
+use apple2gs_rs::machine::{FloppySlot, Gs, clock, video};
 use apple2gs_rs::settings::Settings;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use eframe::egui;
@@ -53,6 +53,8 @@ struct App {
     menu_height: f32,
     /// File name of the floppy last put in the 3.5" drive, for the Disk menu.
     floppy_name: Option<String>,
+    /// The same for the two 5.25" drives.
+    floppy525_names: [Option<String>; 2],
 }
 
 /// Space around the screen, so it clears the window's rounded corners.
@@ -273,12 +275,25 @@ impl App {
                     });
                 });
                 ui.menu_button("Disk", |ui| {
-                    let floppy = match (&self.gs.hw.iwm.drives[0].disk, &self.floppy_name) {
-                        (Some(_), Some(n)) => format!("3.5\" drive: {n}"),
-                        (Some(_), None) => "3.5\" drive: disk".to_string(),
-                        (None, _) => "3.5\" drive: empty".to_string(),
+                    let name = |n: &Option<String>, has: bool| match (has, n) {
+                        (true, Some(n)) => n.clone(),
+                        (true, None) => "disk".to_string(),
+                        (false, _) => "empty".to_string(),
                     };
-                    ui.label(floppy);
+                    ui.label(format!(
+                        "3.5\" drive: {}",
+                        name(&self.floppy_name, self.gs.hw.iwm.drives[0].disk.is_some())
+                    ));
+                    for d in 0..2 {
+                        ui.label(format!(
+                            "5.25\" drive {}: {}",
+                            d + 1,
+                            name(
+                                &self.floppy525_names[d],
+                                self.gs.hw.iwm.drives525[d].disk.is_some()
+                            )
+                        ));
+                    }
                     for (i, u) in self.gs.hw.smartport.units.iter().enumerate() {
                         let name = u.path.as_ref().and_then(|p| p.file_name()).map_or(
                             "(unnamed)".to_string(),
@@ -288,23 +303,33 @@ impl App {
                     }
                     ui.separator();
                     if ui
-                        .button("Insert 3.5\" floppy (read-only)...")
+                        .button("Insert floppy (3.5\" or 5.25\", read-only)...")
                         .on_hover_text(
                             "Real drive: the ROM's own driver reads it. Reset to boot it.",
                         )
                         .clicked()
                     {
                         if let Some(path) = rfd::FileDialog::new()
-                            .add_filter("Floppy images", &["po", "2mg", "2img", "dsk"])
+                            .add_filter(
+                                "Floppy images",
+                                &["po", "2mg", "2img", "dsk", "do", "nib", "woz"],
+                            )
                             .pick_file()
                         {
-                            self.status = match self.gs.insert_disk35(&path) {
-                                Ok(()) => {
-                                    self.floppy_name = path.file_name().map(|n| n.to_string_lossy().into_owned());
-                                    format!(
-                                    "Floppy in the 3.5\" drive (Reset to boot): {}",
-                                    path.display()
-                                    )
+                            let file = path.file_name().map(|n| n.to_string_lossy().into_owned());
+                            self.status = match self.gs.insert_floppy(&path) {
+                                Ok(slot) => {
+                                    let which = match slot {
+                                        FloppySlot::ThreeFive => {
+                                            self.floppy_name = file;
+                                            "3.5\" drive".to_string()
+                                        }
+                                        FloppySlot::FiveTwentyFive(d) => {
+                                            self.floppy525_names[d] = file;
+                                            format!("5.25\" drive {}", d + 1)
+                                        }
+                                    };
+                                    format!("Floppy in the {which} (Reset to boot): {}", path.display())
                                 }
                                 Err(e) => format!("{}: {e}", path.display()),
                             };
@@ -809,8 +834,9 @@ const USAGE: &str = "Usage: apple2gs ROM.bin [--floppy FLOPPY_IMAGE] [DISK_IMAGE
 
   ROM.bin      the Apple IIGS ROM 03 image (256 KB), e.g. roms/ROM3.bin
   DISK_IMAGE   .po, .hdv, .2mg or .2img images; the first is the boot disk
-  --floppy F   put an 800K/400K image in the built-in 3.5\" drive (read-only), so the ROM's own
-               disk driver reads it: for demos and games that load raw tracks
+  --floppy F   put a floppy image in a drive, read-only: 800K/400K in the built-in 3.5\" drive, or
+               a 140K .dsk/.do/.po, .nib or .woz in the 5.25\" drive (a second one goes in drive 2).
+               The ROM's own disk driver reads it: for demos and games that load raw tracks
 
   -h, --help      show this help
   -V, --version   show the version";
@@ -864,18 +890,19 @@ fn main() -> eframe::Result<()> {
     let mut gs = Gs::new(rom.clone(), settings.ram_kb)
         .unwrap_or_else(|_| Gs::new(rom, 1024).expect("ROM size"));
     let mut floppy_name = None;
+    let mut floppy525_names: [Option<String>; 2] = [None, None];
     while let Some(path) = args.next() {
         if path == "--floppy" {
             let Some(file) = args.next() else {
                 eprintln!("apple2gs: --floppy needs a file\n\n{USAGE}");
                 std::process::exit(2);
             };
-            match gs.insert_disk35(std::path::Path::new(&file)) {
-                Ok(()) => {
-                    floppy_name = std::path::Path::new(&file)
-                        .file_name()
-                        .map(|n| n.to_string_lossy().into_owned());
-                }
+            let name = std::path::Path::new(&file)
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned());
+            match gs.insert_floppy(std::path::Path::new(&file)) {
+                Ok(FloppySlot::ThreeFive) => floppy_name = name,
+                Ok(FloppySlot::FiveTwentyFive(d)) => floppy525_names[d] = name,
                 Err(e) => eprintln!("{file}: {e}"),
             }
         } else if let Err(e) = gs.insert_disk(std::path::Path::new(&path), true) {
@@ -920,6 +947,7 @@ fn main() -> eframe::Result<()> {
         display_scale: 1.0,
         menu_height: MENU_HEIGHT_GUESS,
         floppy_name,
+        floppy525_names,
     };
     eframe::run_native(
         "Apple IIGS",

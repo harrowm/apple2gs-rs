@@ -18,6 +18,7 @@ pub fn rom3() -> Option<Vec<u8>> {
 }
 
 /// A machine with ROM 03 and 1 MB, run for `seconds` of emulated time.
+#[allow(dead_code)]
 pub fn boot(seconds: f64) -> Option<Gs> {
     let mut gs = Gs::new(rom3()?, 1024).unwrap();
     gs.run_ticks((seconds * apple2gs_rs::machine::clock::MASTER_HZ) as u64);
