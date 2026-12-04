@@ -21,7 +21,7 @@ fn main() {
             .unwrap_or(1024),
     )
     .unwrap();
-    gs.insert_disk35(std::path::Path::new(&disk)).unwrap();
+    gs.insert_floppy(std::path::Path::new(&disk)).unwrap();
     if std::env::var("NOREFRESH").is_ok() {
         gs.hw.refresh_due = u64::MAX;
     }

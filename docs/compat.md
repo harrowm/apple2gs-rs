@@ -51,8 +51,12 @@ cracked 3.5" IIc+ `.po`) boots through the ROM's own slot-6 or slot-5 firmware: 
 attract demo, and (after a key press) level 1 with the game polling the game port and flipping pages every frame.
 The slow-fall/flash colour effect works in the real game: with its `vibes` flag set it writes `$C05E` on each page
 flip and the picture changes from blue/orange to violet/green (checked by setting the flag in memory, not by drinking
-the potion). Not yet checked against a real IIGS recording: whether the colours match, hi-res artifact colour, the
-easter eggs, side B, saving, sound and speed.
+the potion). Compared with an hour-long Apple II longplay recording (composite video, not a IIGS): the intro screens appear in the same
+order, and the gaps between them match within about 1% (14.5 / 8.9 / 14.3 s in the recording, 14.7 / 9.0 / 14.3 s ours; the
+longer gaps 34.3 / 14.6 s against 34.2 / 14.4 s), so speed is right. The colours differ by design: on composite video the
+dithered double hi-res art blends into an orange sky and blue mountains, while the IIGS RGB output (what we model) shows
+each 4-dot group as its own colour. Not yet checked: the colours on a real IIGS, hi-res artifact colour, the easter eggs,
+side B, saving and sound.
 
 ## Modulae (FTA demo, 800K floppy image)
 Status: **loads and shows its first picture** with the real 3.5" drive emulated (`--floppy disks/MODULAE.2MG`,
