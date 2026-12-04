@@ -44,6 +44,16 @@ Memory". It ejects its own disk once loaded, so Hardware > Power cycle (and a RA
 Each was checked against a real-hardware recording for pitch, timing and the basic effects, and both are close.
 Frame-exact raster effects have not been compared.
 
+## Prince of Persia (Apple II, 5.25" and 3.5")
+
+`apple2gs ROM3.bin --floppy "Prince of Persia (PopMaker) Side A (IIe Keyboard Fix).woz"` (or the Debug Keys side A, or the
+cracked 3.5" IIc+ `.po`) boots through the ROM's own slot-6 or slot-5 firmware: Brøderbund logo, story screens, the
+attract demo, and (after a key press) level 1 with the game polling the game port and flipping pages every frame.
+The slow-fall/flash colour effect works in the real game: with its `vibes` flag set it writes `$C05E` on each page
+flip and the picture changes from blue/orange to violet/green (checked by setting the flag in memory, not by drinking
+the potion). Not yet checked against a real IIGS recording: whether the colours match, hi-res artifact colour, the
+easter eggs, side B, saving, sound and speed.
+
 ## Modulae (FTA demo, 800K floppy image)
 Status: **loads and shows its first picture** with the real 3.5" drive emulated (`--floppy disks/MODULAE.2MG`,
 or Disk → Insert 3.5" floppy then Reset). Running on past the first picture (animated letters); DOC music and exact timing still to check.
