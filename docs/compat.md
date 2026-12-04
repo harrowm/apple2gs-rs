@@ -117,10 +117,9 @@ failed.
 ## Apple IIgs Dealer Diagnostics v3.0 (3.5" disk)
 
 Run headless by typing keys at its menus. Passing (no failure screen): ROM Test, System Speed/Interrupts, MMU/IOU,
-Serial Crystal, Main Logic Board RAM (about 205 s of emulated time; it crashed through an ADB interrupt until ADB answers were given a delay, see below), Sound Circuitry (the ROM's interrupt test needs a `$E0` read to flush events held for a disabled interrupt), Clock RAM (needed three RTC fixes: the chip stays selected between bytes, commands ignore their low two
+Serial Crystal and Serial Internal (the SCC's baud generator zero-count interrupt and local loopback, `scc.rs`), Main Logic Board RAM (about 205 s of emulated time; it crashed through an ADB interrupt until ADB answers were given a delay, see below), Sound Circuitry (the ROM's interrupt test needs a `$E0` read to flush events held for a disabled interrupt), Clock RAM (needed three RTC fixes: the chip stays selected between bytes, commands ignore their low two
 bits, and the seconds counter runs). Failing or incomplete:
 
-- Serial Internal Test: fails (the SCC has no internal loopback).
 - Disk Port Test needs a ProDOS-formatted disk and a keypress; Video, Keyboard/Mouse and Memory Expansion tests not yet run.
 
 The window used to leave the any-key-down flag set forever and let a second key in one frame overwrite the first; both fixed.
@@ -138,3 +137,5 @@ tests then start and wait for keys (Control-C leaves). The ADB Keyboard Test rea
 pass. The mouse and joystick tests are interactive (they report button and position).
 ADB responses now arrive after a delay (about 0.5 ms, then 0.1 ms per byte): with the answer there at once, the ROM's
 interrupt handler took it from the polling read that was about to collect it, and the test crashed.
+
+The External Serial Ports Test asks whether a loopback cable is fitted; there is no real serial port, so answer N (or skip it).

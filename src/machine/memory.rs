@@ -504,7 +504,8 @@ impl Hw {
         });
         self.sound.advance(time);
         self.adb.set_time(time);
-        self.irq.irq() || self.adb.irq() || self.sound.doc.irq()
+        self.scc.advance(time);
+        self.irq.irq() || self.adb.irq() || self.sound.doc.irq() || self.scc.irq()
     }
 }
 

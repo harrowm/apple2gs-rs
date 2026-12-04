@@ -61,7 +61,10 @@ impl Hw {
                 self.bus_latch
             }
             0x31 => self.iwm.disk_reg,
-            0x38..=0x3B => self.scc.read(reg as u8 - 0x38),
+            0x38..=0x3B => {
+                self.scc.advance(self.time);
+                self.scc.read(reg as u8 - 0x38)
+            }
             0x3C..=0x3F => self.sound.read(reg as u8 - 0x3C, self.time),
             0x23 => self.irq.vgc_register(),
             0x41 => self.irq.inten,
@@ -140,7 +143,10 @@ impl Hw {
             0x50..=0x5F => self.video_switch(reg),
             0x30 => self.sound.toggle_speaker(self.time),
             0x31 => self.iwm.disk_reg = value,
-            0x38..=0x3B => self.scc.write(reg as u8 - 0x38, value),
+            0x38..=0x3B => {
+                self.scc.advance(self.time);
+                self.scc.write(reg as u8 - 0x38, value)
+            }
             0x3C..=0x3F => self.sound.write(reg as u8 - 0x3C, value, self.time),
             0x23 => {
                 self.irq.vgc_enable =
