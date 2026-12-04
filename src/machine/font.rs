@@ -1,6 +1,10 @@
-//! A 5x7 text font, drawn for this project (the Mega II's character ROM is not in the system ROM).
+//! The text-mode character generator (the Mega II's character ROM is not in the system ROM).
 //!
-//! One glyph per ASCII code `$20`-`$7E`; each glyph is seven rows of five bits, leftmost pixel in bit 4.
+//! Two sources: a 5x7 font drawn for this project (`GLYPHS`, always present), and an optional
+//! user-supplied `CharRom` (`roms/charrom.bin`, git-ignored like the ROM) that replaces it, with the
+//! real glyphs and MouseText.
+//!
+//! `GLYPHS` has one glyph per ASCII code `$20`-`$7E`; each is seven rows of five bits, leftmost pixel in bit 4.
 
 pub const FIRST: u8 = 0x20;
 pub const LAST: u8 = 0x7E;
@@ -103,3 +107,63 @@ pub static GLYPHS: [[u8; 7]; 95] = [
     [0b01000, 0b00100, 0b00100, 0b00010, 0b00100, 0b00100, 0b01000], // }
     [0b00000, 0b00000, 0b01000, 0b10101, 0b00010, 0b00000, 0b00000], // ~
 ];
+
+/// Size of a `charrom.bin` file: 128 ASCII glyphs then 32 MouseText glyphs, 8 bytes each.
+pub const CHARROM_SIZE: usize = (128 + 32) * 8;
+
+/// A user-supplied character generator: glyphs of 7 pixels by 8 rows, row 0 at the top, bit 6 the
+/// leftmost pixel and bit 7 clear. File layout: ASCII `$00`-`$7F` (1024 bytes), then the 32 MouseText
+/// glyphs shown for codes `$40`-`$5F` with the alternate character set on (256 bytes).
+#[derive(Clone, Debug, PartialEq)]
+pub struct CharRom {
+    ascii: [[u8; 8]; 128],
+    mouse: [[u8; 8]; 32],
+}
+
+impl CharRom {
+    pub fn from_bytes(bytes: &[u8]) -> Option<CharRom> {
+        if bytes.len() != CHARROM_SIZE {
+            return None;
+        }
+        let mut rom = CharRom {
+            ascii: [[0; 8]; 128],
+            mouse: [[0; 8]; 32],
+        };
+        for (i, glyph) in bytes.chunks_exact(8).enumerate() {
+            let rows = if i < 128 {
+                &mut rom.ascii[i]
+            } else {
+                &mut rom.mouse[i - 128]
+            };
+            rows.copy_from_slice(glyph);
+        }
+        Some(rom)
+    }
+
+    /// Row `fy` (0-7) of the glyph for ASCII `code` (0-127).
+    pub fn ascii_row(&self, code: u8, fy: usize) -> u8 {
+        self.ascii[(code & 0x7F) as usize][fy & 7] & 0x7F
+    }
+
+    /// Row `fy` of MouseText glyph `n` (0-31, i.e. screen code minus `$40`).
+    pub fn mouse_row(&self, n: u8, fy: usize) -> u8 {
+        self.mouse[(n & 0x1F) as usize][fy & 7] & 0x7F
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_character_rom_file_must_have_exactly_the_documented_size() {
+        assert!(CharRom::from_bytes(&[0; CHARROM_SIZE - 1]).is_none());
+        let mut bytes = vec![0u8; CHARROM_SIZE];
+        bytes[0x41 * 8 + 2] = 0x3E;
+        bytes[128 * 8 + 3 * 8 + 5] = 0xFF;
+        let rom = CharRom::from_bytes(&bytes).unwrap();
+        assert_eq!(rom.ascii_row(0x41, 2), 0x3E);
+        assert_eq!(rom.mouse_row(3, 5), 0x7F, "bit 7 is masked off");
+        assert_eq!(rom.ascii_row(0x41, 0), 0);
+    }
+}

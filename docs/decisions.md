@@ -57,8 +57,17 @@ is a plain 5x7 face drawn for this project. MouseText ($40-$5F with ALTCHARSET) 
 The owner suggested the character font lives in the system ROM. We scanned `ROM3.bin` for the rows of an
 `A` glyph in plain, bit-reversed, inverted and shifted 7-bit forms, and for `3E 22 22` runs: no hits. The
 IIGS ROM does carry QuickDraw II fonts (a different, strike-format layout for Super Hi-Res), but not a
-text-mode character generator we can read. We keep the project's own 5x7 font (D11). Open item: an optional
-user-supplied font file (e.g. `roms/charrom.bin`) that, when present, replaces the built-in glyphs.
+text-mode character generator we can read. We keep the project's own 5x7 font (D11) as the default; see D11b
+for the optional real font.
+
+## D11b. Optional character generator file `roms/charrom.bin`
+If `charrom.bin` sits beside the ROM, the window uses it instead of the built-in font: 160 glyphs of 8 rows
+(ASCII `$00`-`$7F`, then 32 MouseText), 7 pixels per row, bit 6 leftmost (`font::CharRom`, `Hw::set_chargen`).
+It is git-ignored like the ROM and never committed. `examples/charrom_from_dealer_disk.rs` builds it from the
+user's own copy of the Apple IIgs Dealer Diagnostics disk, whose Character Generator Test keeps a hi-res
+picture of the test screen per language; the English picture holds every printable ASCII glyph and MouseText.
+The Mega II's inverse and flash forms are still derived from the normal glyphs. With it loaded, the test's
+flashing shows only the accented characters of the other languages, as on a real machine.
 
 ## D12. Disks: firmware-level SmartPort/ProDOS first, bit-level IWM later (M5)
 A slot-7 card with a 256-byte firmware page (boots block 0 of unit 1) and entry points that the

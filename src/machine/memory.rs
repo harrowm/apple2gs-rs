@@ -96,6 +96,8 @@ pub struct Hw {
     pub gameport: super::gameport::GamePort,
     /// Show hi-res and double hi-res as a composite monitor does (artifact colour), not as plain RGB.
     pub ntsc: bool,
+    /// A user-supplied character generator; none means the built-in font.
+    pub(crate) chargen: Option<Box<super::font::CharRom>>,
     pub iwm: super::iwm::Iwm,
     pub smartport: super::smartport::SmartPort,
     pub sound: super::sound::Sound,
@@ -143,6 +145,7 @@ impl Hw {
             adb: super::adb::Adb::default(),
             gameport: super::gameport::GamePort::default(),
             ntsc: false,
+            chargen: None,
             iwm: super::iwm::Iwm::default(),
             smartport: super::smartport::SmartPort::default(),
             sound: super::sound::Sound::default(),

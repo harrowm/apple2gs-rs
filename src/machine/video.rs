@@ -102,6 +102,18 @@ impl ShrRaster {
 }
 
 impl Hw {
+    /// Use the character generator in `bytes` (the `roms/charrom.bin` layout, see `font::CharRom`)
+    /// instead of the built-in font. Returns false, changing nothing, if the size is wrong.
+    pub fn set_chargen(&mut self, bytes: &[u8]) -> bool {
+        match super::font::CharRom::from_bytes(bytes) {
+            Some(rom) => {
+                self.chargen = Some(Box::new(rom));
+                true
+            }
+            None => false,
+        }
+    }
+
     /// Draw the Super Hi-Res pixels the beam has passed up to `now`.
     pub fn raster_to(&mut self, now: u64) {
         let target = now / TICKS_PER_LINE;
@@ -383,6 +395,17 @@ impl Hw {
             0xC0..=0xDF => (code - 0x80, false),
             0xE0..=0xFF => (if alt { code - 0x80 } else { code - 0xA0 }, false),
         };
+        if let Some(rom) = &self.chargen {
+            // MouseText: codes $40-$5F with the alternate set on, drawn from their own 32 glyphs.
+            if alt && (0x40..=0x5F).contains(&code) {
+                return (rom.mouse_row(code - 0x40, fy), false);
+            }
+            // $7F is a solid block (cursor), as in the built-in font.
+            if code == 0x7F || ascii == 0x7F {
+                return (0x7F, false);
+            }
+            return (rom.ascii_row(ascii, fy), inverse);
+        }
         let ascii = if code == 0x7F || ascii == 0x7F {
             return (0x7F, false);
         } else {
@@ -964,5 +987,30 @@ mod tests {
         );
         assert_eq!(px(4, 1), px(6, 1), "fill mode repeats the last colour");
         assert_ne!(px(0, 1), 0);
+    }
+
+    #[test]
+    fn a_supplied_character_generator_replaces_the_font_and_supplies_mouse_text() {
+        let mut h = hw();
+        let builtin = h.glyph_row(0xC1, 1, false).0;
+        let mut bytes = vec![0u8; super::super::font::CHARROM_SIZE];
+        bytes[0x41 * 8 + 1] = 0x55;
+        bytes[(128 + 2) * 8 + 4] = 0x2A;
+        assert!(!h.set_chargen(&bytes[1..]), "a wrong-sized file is refused");
+        assert_eq!(h.glyph_row(0xC1, 1, false).0, builtin);
+        assert!(h.set_chargen(&bytes));
+        assert_eq!(h.glyph_row(0xC1, 1, false), (0x55, false));
+        assert_eq!(
+            h.glyph_row(0x01, 1, false),
+            (0x55, true),
+            "inverse uses the same glyph"
+        );
+        h.sw.altchar = true;
+        assert_eq!(
+            h.glyph_row(0x42, 4, false),
+            (0x2A, false),
+            "MouseText comes from its own glyphs"
+        );
+        assert_eq!(h.glyph_row(0x7F, 0, false), (0x7F, false));
     }
 }

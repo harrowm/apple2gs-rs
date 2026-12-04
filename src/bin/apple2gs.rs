@@ -930,7 +930,8 @@ fn main() -> eframe::Result<()> {
         std::process::exit(status);
     }
     let mut args = args.into_iter();
-    let rom = match std::fs::read(args.next().expect("checked above")) {
+    let rom_path = std::path::PathBuf::from(args.next().expect("checked above"));
+    let rom = match std::fs::read(&rom_path) {
         Ok(rom) => rom,
         Err(e) => {
             eprintln!("apple2gs: cannot read the ROM: {e}");
@@ -942,6 +943,12 @@ fn main() -> eframe::Result<()> {
         .unwrap_or_else(|_| Gs::new(rom, 1024).expect("ROM size"));
     gs.hw.ntsc = settings.ntsc;
     gs.hw.rtc.set_from_host();
+    // An optional character generator beside the ROM (see examples/charrom_from_dealer_disk.rs).
+    if let Ok(bytes) = std::fs::read(rom_path.with_file_name("charrom.bin")) {
+        if !gs.hw.set_chargen(&bytes) {
+            eprintln!("apple2gs: charrom.bin is not 1280 bytes; using the built-in font");
+        }
+    }
     let mut floppy_name = None;
     let mut floppy525_names: [Option<String>; 2] = [None, None];
     while let Some(path) = args.next() {
