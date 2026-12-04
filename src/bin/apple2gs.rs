@@ -452,7 +452,7 @@ impl App {
                     ui.label("Click the screen to capture the mouse; F9 releases it.");
                     ui.separator();
                     ui.checkbox(&mut self.joystick, "Arrow keys are a joystick")
-                        .on_hover_text("Game port axes 0 and 1; the Option and Command keys are buttons 0 and 1.");
+                        .on_hover_text("Game port axes 0 and 1; Open Apple (Command) and Option are buttons 0 and 1.");
                 });
                 ui.menu_button("View", |ui| {
                     for (label, scale) in [("Window size 1x", 1.0), ("Window size 2x", 2.0)] {
@@ -696,40 +696,16 @@ impl eframe::App for App {
                         }
                     }
                     egui::Event::Key {
-                        key: egui::Key::Enter,
+                        key,
                         pressed: true,
+                        modifiers,
                         ..
-                    } => self.gs.hw.adb.key_down(0x0D),
-                    egui::Event::Key {
-                        key: egui::Key::Backspace,
-                        pressed: true,
-                        ..
-                    } => self.gs.hw.adb.key_down(0x08),
-                    egui::Event::Key {
-                        key: egui::Key::Escape,
-                        pressed: true,
-                        ..
-                    } => self.gs.hw.adb.key_down(0x1B),
-                    egui::Event::Key {
-                        key: egui::Key::ArrowLeft,
-                        pressed: true,
-                        ..
-                    } if !self.joystick => self.gs.hw.adb.key_down(0x08),
-                    egui::Event::Key {
-                        key: egui::Key::ArrowRight,
-                        pressed: true,
-                        ..
-                    } if !self.joystick => self.gs.hw.adb.key_down(0x15),
-                    egui::Event::Key {
-                        key: egui::Key::ArrowUp,
-                        pressed: true,
-                        ..
-                    } if !self.joystick => self.gs.hw.adb.key_down(0x0B),
-                    egui::Event::Key {
-                        key: egui::Key::ArrowDown,
-                        pressed: true,
-                        ..
-                    } if !self.joystick => self.gs.hw.adb.key_down(0x0A),
+                    } => {
+                        let ctrl = modifiers.ctrl && !modifiers.mac_cmd;
+                        if let Some(code) = adb_key_for(*key, ctrl, self.joystick) {
+                            self.gs.hw.adb.key_down(code);
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -747,8 +723,16 @@ impl eframe::App for App {
             };
             gp.axes[0] = axis(egui::Key::ArrowLeft, egui::Key::ArrowRight);
             gp.axes[1] = axis(egui::Key::ArrowUp, egui::Key::ArrowDown);
-            self.gs.hw.adb.buttons[0] = i.modifiers.alt;
-            self.gs.hw.adb.buttons[1] = i.modifiers.command;
+            // Open Apple is Command on a Mac and Alt elsewhere; Option is the Mac's Option key.
+            let open_apple = i.modifiers.mac_cmd || (!cfg!(target_os = "macos") && i.modifiers.alt);
+            let option = cfg!(target_os = "macos") && i.modifiers.alt;
+            self.gs.hw.adb.buttons[0] = open_apple;
+            self.gs.hw.adb.buttons[1] = option;
+            // The modifier register: Command, Option, then Control and Shift in the low bits.
+            self.gs.hw.adb.modifiers = u8::from(open_apple) << 7
+                | u8::from(option) << 6
+                | u8::from(i.modifiers.ctrl && !i.modifiers.mac_cmd) << 1
+                | u8::from(i.modifiers.shift);
             for e in &i.events {
                 match e {
                     egui::Event::PointerButton {
@@ -924,6 +908,28 @@ fn command_line_exit(args: &[String]) -> Option<i32> {
     None
 }
 
+/// The Apple II keyboard-register code for a host key that arrives as a key event rather than as
+/// text: the editing keys, Tab, the arrows (unless they are the joystick) and Control-letter.
+fn adb_key_for(key: egui::Key, ctrl: bool, joystick: bool) -> Option<u8> {
+    use egui::Key;
+    let name = key.name();
+    let letter = name.len() == 1 && name.as_bytes()[0].is_ascii_uppercase();
+    match key {
+        Key::Enter => Some(0x0D),
+        // The IIgs "delete" key (where a Mac has its delete key) sends $7F; a Mac's forward delete,
+        // fn+delete, does the same.
+        Key::Backspace | Key::Delete => Some(0x7F),
+        Key::Escape => Some(0x1B),
+        Key::Tab => Some(0x09),
+        Key::ArrowLeft if !joystick => Some(0x08),
+        Key::ArrowRight if !joystick => Some(0x15),
+        Key::ArrowUp if !joystick => Some(0x0B),
+        Key::ArrowDown if !joystick => Some(0x0A),
+        _ if ctrl && letter => Some(name.as_bytes()[0] - b'A' + 1),
+        _ => None,
+    }
+}
+
 fn main() -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Some(status) = command_line_exit(&args) {
@@ -1076,4 +1082,29 @@ fn about_contents(ui: &mut egui::Ui) {
          Apple's firmware (copyright Apple Computer). You must supply your own copy; it is not \
          distributed here.",
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn delete_keys_send_7f_and_control_letters_send_control_codes() {
+        assert_eq!(adb_key_for(egui::Key::Backspace, false, false), Some(0x7F));
+        assert_eq!(adb_key_for(egui::Key::Delete, false, false), Some(0x7F));
+        assert_eq!(adb_key_for(egui::Key::Tab, false, false), Some(0x09));
+        assert_eq!(adb_key_for(egui::Key::C, true, false), Some(0x03));
+        assert_eq!(adb_key_for(egui::Key::Z, true, false), Some(0x1A));
+        assert_eq!(
+            adb_key_for(egui::Key::C, false, false),
+            None,
+            "plain letters come as text"
+        );
+    }
+
+    #[test]
+    fn arrows_are_the_joystick_when_it_is_on() {
+        assert_eq!(adb_key_for(egui::Key::ArrowLeft, false, false), Some(0x08));
+        assert_eq!(adb_key_for(egui::Key::ArrowLeft, false, true), None);
+    }
 }
