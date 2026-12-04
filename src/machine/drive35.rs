@@ -59,6 +59,17 @@ impl Drive35 {
         self.switched = true;
     }
 
+    /// Reset: the spindle stops; the head stays where it is and the disk stays in.
+    pub fn reset(&mut self) {
+        self.spinning = false;
+        self.step_done = 0;
+    }
+
+    /// The track under the head.
+    pub fn track(&self) -> u8 {
+        self.track
+    }
+
     pub fn is_spinning(&self) -> bool {
         self.spinning
     }

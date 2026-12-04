@@ -69,6 +69,9 @@ impl Hw {
 pub struct Gs {
     pub cpu: Cpu<W65C816>,
     pub hw: Hw,
+    /// The image last put in the 3.5" drive, as it was before the program ran. Some demos eject their
+    /// own disk once loaded; a power cycle puts it back, as the user would.
+    floppy35: Option<Vec<u8>>,
 }
 
 impl Gs {
@@ -78,6 +81,7 @@ impl Gs {
         let mut gs = Gs {
             cpu: Cpu::new(),
             hw: Hw::new(rom, ram_kb)?,
+            floppy35: None,
         };
         gs.reset();
         Ok(gs)
@@ -93,8 +97,16 @@ impl Gs {
     /// recounts memory. Inserted disks are kept.
     pub fn set_ram_kb(&mut self, ram_kb: usize) -> Result<(), RomError> {
         self.hw.resize_ram(ram_kb)?;
-        self.reset();
+        self.power_cycle();
         Ok(())
+    }
+
+    /// Switch off and on: reset, and put the 3.5" floppy back if the program ejected it.
+    pub fn power_cycle(&mut self) {
+        if let Some(image) = self.floppy35.clone() {
+            self.hw.iwm.insert35(0, image);
+        }
+        self.reset();
     }
 
     /// Run one instruction; returns its length in CPU cycles.
@@ -124,7 +136,8 @@ impl Gs {
         let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
         let data = smartport::parse_image(bytes).map_err(|e| format!("{e:?}"))?;
         let len = data.len();
-        if self.hw.iwm.insert35(0, data) {
+        if self.hw.iwm.insert35(0, data.clone()) {
+            self.floppy35 = Some(data);
             Ok(())
         } else {
             Err(format!("{len} bytes is not a 400K or 800K disk"))

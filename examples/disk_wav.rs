@@ -9,7 +9,14 @@ fn main() {
     let start: f64 = a.next().unwrap().parse().unwrap();
     let len: f64 = a.next().unwrap().parse().unwrap();
     let out = a.next().unwrap();
-    let mut gs = Gs::new(rom, 1024).unwrap();
+    let mut gs = Gs::new(
+        rom,
+        std::env::var("RAM_KB")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(1024),
+    )
+    .unwrap();
     if std::env::var("DRIVE35").is_ok() {
         gs.insert_disk35(std::path::Path::new(&disk)).unwrap();
     } else {

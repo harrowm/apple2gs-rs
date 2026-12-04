@@ -13,7 +13,14 @@ fn main() {
     let disk = a.next().unwrap();
     let start: f64 = a.next().unwrap().parse().unwrap();
     let len: f64 = a.next().unwrap().parse().unwrap();
-    let mut gs = Gs::new(rom, 1024).unwrap();
+    let mut gs = Gs::new(
+        rom,
+        std::env::var("RAM_KB")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(1024),
+    )
+    .unwrap();
     gs.insert_disk35(std::path::Path::new(&disk)).unwrap();
     if std::env::var("NOREFRESH").is_ok() {
         gs.hw.refresh_due = u64::MAX;

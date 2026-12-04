@@ -51,6 +51,8 @@ struct App {
     display_scale: f32,
     /// Height of the menu bar as last drawn, for sizing the window.
     menu_height: f32,
+    /// File name of the floppy last put in the 3.5" drive, for the Disk menu.
+    floppy_name: Option<String>,
 }
 
 /// Space around the screen, so it clears the window's rounded corners.
@@ -269,32 +271,22 @@ impl App {
                         }
                         ui.toggle_value(&mut self.max_speed, "Max");
                     });
-                    ui.menu_button("Memory", |ui| {
-                        // 256 KB: ROM 00/01 base. 1 MB: ROM 03 base. Up to 4 MB more on a memory
-                        // card gives 5 MB; the architecture allows 8 MB of fast RAM.
-                        let current = self.gs.hw.ram_kb();
-                        for (label, kb) in [
-                            ("256 KB (ROM 01 stock)", 256),
-                            ("512 KB", 512),
-                            ("1 MB (ROM 03 stock)", 1024),
-                            ("2 MB", 2048),
-                            ("4 MB", 4096),
-                            ("5 MB (ROM 03 + 4 MB card)", 5120),
-                            ("8 MB (maximum)", 8192),
-                        ] {
-                            if ui.radio(current == kb, label).clicked() && current != kb {
-                                self.status = match self.gs.set_ram_kb(kb) {
-                                    Ok(()) => format!("RAM set to {kb} KB; restarted"),
-                                    Err(e) => format!("{e:?}"),
-                                };
-                                self.paused = false;
-                                ui.close();
-                            }
-                        }
-                        ui.label("Changing it restarts the machine (RAM is cleared).");
-                    });
                 });
                 ui.menu_button("Disk", |ui| {
+                    let floppy = match (&self.gs.hw.iwm.drives[0].disk, &self.floppy_name) {
+                        (Some(_), Some(n)) => format!("3.5\" drive: {n}"),
+                        (Some(_), None) => "3.5\" drive: disk".to_string(),
+                        (None, _) => "3.5\" drive: empty".to_string(),
+                    };
+                    ui.label(floppy);
+                    for (i, u) in self.gs.hw.smartport.units.iter().enumerate() {
+                        let name = u.path.as_ref().and_then(|p| p.file_name()).map_or(
+                            "(unnamed)".to_string(),
+                            |n| n.to_string_lossy().into_owned(),
+                        );
+                        ui.label(format!("Unit {}: {name}", i + 1));
+                    }
+                    ui.separator();
                     if ui
                         .button("Insert 3.5\" floppy (read-only)...")
                         .on_hover_text(
@@ -307,10 +299,13 @@ impl App {
                             .pick_file()
                         {
                             self.status = match self.gs.insert_disk35(&path) {
-                                Ok(()) => format!(
+                                Ok(()) => {
+                                    self.floppy_name = path.file_name().map(|n| n.to_string_lossy().into_owned());
+                                    format!(
                                     "Floppy in the 3.5\" drive (Reset to boot): {}",
                                     path.display()
-                                ),
+                                    )
+                                }
                                 Err(e) => format!("{}: {e}", path.display()),
                             };
                         }
@@ -373,6 +368,37 @@ impl App {
                     ui.checkbox(&mut self.muted, "Mute");
                     ui.add(egui::Slider::new(&mut self.volume, 0.0..=1.0).text("volume"));
                     ui.label("Sound plays at normal speed or slower.");
+                });
+                ui.menu_button("Hardware", |ui| {
+                    if ui.button("Power cycle").on_hover_text("Restart as if switched off and on; a floppy the program ejected is put back").clicked() {
+                        self.gs.power_cycle();
+                        self.paused = false;
+                        ui.close();
+                    }
+                    ui.menu_button("Memory", |ui| {
+                        // 256 KB: ROM 00/01 base. 1 MB: ROM 03 base. Up to 4 MB more on a memory
+                        // card gives 5 MB; the architecture allows 8 MB of fast RAM.
+                        let current = self.gs.hw.ram_kb();
+                        for (label, kb) in [
+                            ("256 KB (ROM 01 stock)", 256),
+                            ("512 KB", 512),
+                            ("1 MB (ROM 03 stock)", 1024),
+                            ("2 MB", 2048),
+                            ("4 MB", 4096),
+                            ("5 MB (ROM 03 + 4 MB card)", 5120),
+                            ("8 MB (maximum)", 8192),
+                        ] {
+                            if ui.radio(current == kb, label).clicked() && current != kb {
+                                self.status = match self.gs.set_ram_kb(kb) {
+                                    Ok(()) => format!("RAM set to {kb} KB; restarted"),
+                                    Err(e) => format!("{e:?}"),
+                                };
+                                self.paused = false;
+                                ui.close();
+                            }
+                        }
+                        ui.label("Changing it restarts the machine (RAM is cleared).");
+                    });
                 });
                 ui.menu_button("Input", |ui| {
                     let mut on = self.mouse_captured;
@@ -837,14 +863,20 @@ fn main() -> eframe::Result<()> {
     let (settings, settings_problem) = Settings::load();
     let mut gs = Gs::new(rom.clone(), settings.ram_kb)
         .unwrap_or_else(|_| Gs::new(rom, 1024).expect("ROM size"));
+    let mut floppy_name = None;
     while let Some(path) = args.next() {
         if path == "--floppy" {
             let Some(file) = args.next() else {
                 eprintln!("apple2gs: --floppy needs a file\n\n{USAGE}");
                 std::process::exit(2);
             };
-            if let Err(e) = gs.insert_disk35(std::path::Path::new(&file)) {
-                eprintln!("{file}: {e}");
+            match gs.insert_disk35(std::path::Path::new(&file)) {
+                Ok(()) => {
+                    floppy_name = std::path::Path::new(&file)
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned());
+                }
+                Err(e) => eprintln!("{file}: {e}"),
             }
         } else if let Err(e) = gs.insert_disk(std::path::Path::new(&path), true) {
             eprintln!("{path}: {e:?}");
@@ -887,6 +919,7 @@ fn main() -> eframe::Result<()> {
         screen_rect: None,
         display_scale: 1.0,
         menu_height: MENU_HEIGHT_GUESS,
+        floppy_name,
     };
     eframe::run_native(
         "Apple IIGS",

@@ -157,6 +157,8 @@ impl Hw {
         self.speed = (self.speed & 0x40) | 0x80;
         self.slot_reg = 0;
         self.newvideo = 0;
+        self.iwm.reset();
+        self.raster = None;
     }
 
     /// Fast RAM size in KB.

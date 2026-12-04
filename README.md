@@ -30,9 +30,12 @@ When the ROM works, the start-up screen says "ROM Version 3". Disk images can be
 cargo run --release -- roms/ROM3.bin disks/YourDisk.po
 ```
 
+The FTA demos Modulae and Nucleus run with `--floppy`; Nucleus needs 2 MB of RAM (Hardware > Memory). See
+`docs/compat.md`.
+
 The first disk on the command line is the boot disk. `--floppy FILE` puts an 800K/400K image in the built-in
 3.5" drive instead (read-only, the ROM's own driver reads it), for demos that load raw tracks. The window has menus for running, disks, sound,
-input, view and debugging. F12 resets the machine, F9 releases the mouse, F11 is full screen.
+hardware (RAM size, power cycle), input, view and debugging. F12 resets the machine, F9 releases the mouse, F11 is full screen.
 Disk images are changed in place: every block the emulated machine writes goes straight into the image
 file, so there is no save step and no "eject to save". That also means the Installer disks are modified if
 you let anything write to them, so **keep a copy of any image you care about**. Settings (speed, RAM size, volume and so on) are remembered

@@ -54,6 +54,19 @@ pub struct Iwm {
 }
 
 impl Iwm {
+    /// Reset (RESET line): every state line, the mode register and the shifters clear, and the drives
+    /// stop spinning. Disks stay in their drives.
+    pub fn reset(&mut self) {
+        let mut drives = std::mem::take(&mut self.drives);
+        for d in &mut drives {
+            d.reset();
+        }
+        *self = Iwm {
+            drives,
+            ..Iwm::default()
+        };
+    }
+
     /// Touch `$C0E0 + n`: set or clear a line, and return what a read of that address gives.
     pub fn access(&mut self, n: u8, now: u64) -> u8 {
         self.advance(now);

@@ -218,3 +218,22 @@ fn fast_ram_refresh_costs_about_nine_percent_and_rom_none() {
         "ROM cycles overlap refresh"
     );
 }
+
+#[test]
+fn a_power_cycle_puts_back_a_floppy_the_program_ejected() {
+    let mut rom = vec![0u8; 0x40000];
+    rom[0x3FFFC] = 0x00;
+    rom[0x3FFFD] = 0x02;
+    let mut gs = apple2gs_rs::machine::Gs::new(rom, 1024).unwrap();
+    let path = std::env::temp_dir().join("a2gs_power_cycle_test.po");
+    std::fs::write(&path, vec![0u8; 819_200]).unwrap();
+    gs.insert_disk35(&path).unwrap();
+    gs.hw.iwm.drives[0].disk = None; // the program ejected it
+    assert!(!gs.hw.iwm.has_disk35());
+    gs.set_ram_kb(2048).unwrap();
+    assert!(
+        gs.hw.iwm.has_disk35(),
+        "back in the drive after the power cycle"
+    );
+    let _ = std::fs::remove_file(path);
+}

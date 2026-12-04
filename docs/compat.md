@@ -4,19 +4,19 @@
 |---|---|
 | ROM 03 boot to start screen | Works (integration test) |
 | ROM 01 | Memory map supported; not booted (no image available) |
-| Text, lo-res, hi-res, double modes, Super Hi-Res | Rendered per frame; not raster-timed |
+| Text, lo-res, hi-res, double modes, Super Hi-Res | Super Hi-Res is rendered per scanline (palette and pixel changes mid-frame show); the other modes per frame |
 | Keyboard | ASCII only via ADB keyboard register |
 | Mouse | Relative ADB mouse via capture (click the screen, F9 releases); untested with real software beyond the Tour |
 | Joystick, paddles | Not implemented (axes read as timed out) |
 | Slot-7 block device (ProDOS/SmartPort, firmware level) | Boots a synthetic image and the Tour of the Apple IIGS 2.0 disk (to its loading screen); GS/OS untested |
-| Disk II / 3.5" bit-level IWM, WOZ | Not implemented (register file only) |
-| Ensoniq DOC, sound GLU | Implemented from the datasheet; unit tested; ROM beep verified |
+| 3.5" bit-level IWM (`--floppy`) | Implemented, read-only; System 6 and two FTA demos load through the ROM's own driver. Disk II and WOZ not implemented |
+| Ensoniq DOC, sound GLU | Implemented from the datasheet; unit tested; ROM beep verified; demo music checked against real-hardware recordings |
 | Speaker | Implemented |
 | SCC serial | Register file only; no data transfer |
 | Interrupts (VBL, 1 s, 1/4 s, scan line) | Implemented |
 | Fast/slow speed, 14M-accurate timing | Implemented |
 | Save states | Implemented (File menu, F6/F7); not portable across versions |
-| Raster-effects timing | Not implemented |
+| Raster-effects timing | Super Hi-Res beam-synchronised; fast-RAM refresh modelled (about 4% fast against a recording); DMA and VGC bus stalls not modelled |
 
 See `decisions.md` for design choices and `verify.md` for facts to check against hardware or docs.
 
@@ -33,6 +33,15 @@ See `decisions.md` for design choices and `verify.md` for facts to check against
   GUI's "New blank volume" copies them from the disk in unit 1 (they are identical on Disks 1 and 2). With
   them, the installed volume boots to the Finder desktop (checked headless, about 2 min emulated).
 - Disk writes go straight to the image file (D21), so `disk_run` installs persist with no flush step.
+
+## Running the FTA demos
+
+Both are 800K images run from the built-in drive: `apple2gs ROM3.bin --floppy MODULAE.2MG` (press ESC at the
+intro for the music player) and `apple2gs ROM3.bin --floppy Nucleus.2mg` (press a key at the title).
+**Nucleus needs 2 MB of RAM or more** (Hardware > Memory); at the stock 1 MB it stops with "Not Enough
+Memory". It ejects its own disk once loaded, so Hardware > Power cycle (and a RAM change) puts the floppy back.
+Each was checked against a real-hardware recording for pitch, timing and the basic effects, and both are close.
+Frame-exact raster effects have not been compared.
 
 ## Modulae (FTA demo, 800K floppy image)
 Status: **loads and shows its first picture** with the real 3.5" drive emulated (`--floppy disks/MODULAE.2MG`,
