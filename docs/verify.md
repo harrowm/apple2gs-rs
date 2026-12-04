@@ -59,3 +59,7 @@ first byte as X, which is what `adb.rs` follows.
 - 3.5" writes: the IWM write shifter timing (29 ticks a byte in fast mode) against the drive's 28.636-tick bit cell, and the
   rule that back-to-back bytes follow each other on the track; erase-head behaviour. Only checked against the ROM driver's
   one-block write and the Dealer Diagnostics Disk Port Test.
+
+- ADB micro: command `$0D` answers the version (6). Previously guessed as "keyboard layouts"; the ROM's self-test uses it as the
+  version. `$0B` still answers 6 and `$0C` 0 (purpose unverified). The stand-in micro ROM image exists only to pass the ROM's
+  word-sum check; real contents are unknown to the emulator.

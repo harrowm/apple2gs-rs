@@ -60,6 +60,9 @@ pub struct Adb {
     mode: u8,
     /// Commands the model does not know yet (for bring-up).
     pub unknown_commands: Vec<u8>,
+    /// A dump of the microcontroller's ROM, if the user supplied one (see `load_micro_rom`).
+    #[serde(skip)]
+    micro_rom: Option<Vec<u8>>,
 }
 
 /// Delay from a command being accepted to its first response byte, and between response bytes, in
@@ -77,11 +80,14 @@ fn command_shape(cmd: u8) -> Option<(usize, &'static [u8])> {
         0x06 => (3, &[]),
         0x07 => (8, &[]),
         0x08 => (2, &[]),
-        0x09 | 0x0A => (2, &[0]),
-        // Version number: 6 is the ROM 03 micro. *(verify)*
+        // Read microcontroller memory: the answer depends on the address, see `read_micro`.
+        0x09 | 0x0A => (2, &[]),
         0x0B => (0, &[6]),
-        // Available character sets / keyboard layouts: the ROM reads one byte after each. *(verify)*
-        0x0C | 0x0D => (0, &[0x00]),
+        // The ROM's own microcontroller self-test sends this first and takes the byte as the micro's
+        // version: 6 or more means the ROM 03 micro, whose ROM starts at `$1000`. *(verify)*
+        0x0D => (0, &[6]),
+        // Available character sets: the ROM reads one byte. *(verify)*
+        0x0C => (0, &[0x00]),
         0x0E | 0x10 => (0, &[]),
         0x0F => (1, &[]),
         _ => return None,
@@ -179,6 +185,37 @@ impl Adb {
         self.now = now;
     }
 
+    /// Supply a dump of the microcontroller's ROM: 4096 bytes for `$1000-$1FFF` (ROM 03) or 3072 for
+    /// `$1400-$1FFF`. Without one, `read_micro` makes up contents that pass the ROM's own check.
+    pub fn load_micro_rom(&mut self, bytes: &[u8]) -> bool {
+        if bytes.len() == 4096 || bytes.len() == 3072 {
+            self.micro_rom = Some(bytes.to_vec());
+            true
+        } else {
+            false
+        }
+    }
+
+    /// One byte of the microcontroller's address space (`$0000-$1FFF`; higher addresses wrap).
+    /// RAM and ports read 0. The ROM is the user's dump if there is one; otherwise it is all zero
+    /// but the first word, which is chosen so that the ROM's self-test sum comes out right: that
+    /// test adds up the 16-bit words of the micro's ROM from `$1000` and expects `$2672`. *(verify)*
+    fn read_micro(&self, address: u16) -> u8 {
+        let a = usize::from(address & 0x1FFF);
+        match &self.micro_rom {
+            Some(rom) => (a + rom.len())
+                .checked_sub(0x2000)
+                .and_then(|i| rom.get(i))
+                .copied()
+                .unwrap_or(0),
+            None => match a {
+                0x1000 => 0x72,
+                0x1001 => 0x26,
+                _ => 0,
+            },
+        }
+    }
+
     fn data_ready(&self) -> bool {
         !self.responses.is_empty() && self.now >= self.ready_at
     }
@@ -207,6 +244,14 @@ impl Adb {
     }
 
     fn finish(&mut self, cmd: u8, params: &[u8]) {
+        if cmd == 0x09 || cmd == 0x0A {
+            let byte = self.read_micro(u16::from(params[0]) | u16::from(params[1]) << 8);
+            if self.responses.is_empty() {
+                self.ready_at = self.now + FIRST_BYTE_DELAY;
+            }
+            self.responses.push_back(byte);
+            return;
+        }
         match cmd {
             0x04 => self.mode |= params[0],
             0x05 => self.mode &= !params[0],
@@ -460,5 +505,63 @@ mod tests {
             adb.key_down(b'x');
         }
         assert!(adb.typed_ahead.len() <= 32);
+    }
+
+    /// Send `cmd` and its parameters, wait out the delay, and read the one-byte answer.
+    fn ask(adb: &mut Adb, bytes: &[u8]) -> u8 {
+        for &b in bytes {
+            adb.write_data(b);
+        }
+        adb.set_time(adb.now + 100_000);
+        adb.read_data()
+    }
+
+    #[test]
+    fn the_micro_version_is_the_answer_to_command_0d() {
+        assert_eq!(ask(&mut Adb::default(), &[0x0D]), 6);
+    }
+
+    #[test]
+    fn micro_memory_reads_give_zero_in_ram_and_a_checksummed_stand_in_rom() {
+        let mut adb = Adb::default();
+        assert_eq!(ask(&mut adb, &[0x09, 0x51, 0x00]), 0, "RAM");
+        // The ROM's self-test adds the 16-bit words from $1000 and wants $2672.
+        let mut sum = 0u32;
+        for word in 0..2048u16 {
+            let lo = ask(
+                &mut adb,
+                &[0x09, (word * 2) as u8, 0x10 + (word >> 7) as u8],
+            );
+            let hi = ask(
+                &mut adb,
+                &[0x09, (word * 2 + 1) as u8, 0x10 + (word >> 7) as u8],
+            );
+            sum += u32::from(lo) | u32::from(hi) << 8;
+        }
+        assert_eq!(sum & 0xFFFF, 0x2672);
+    }
+
+    #[test]
+    fn a_supplied_micro_rom_is_served_at_its_addresses() {
+        let mut adb = Adb::default();
+        assert!(!adb.load_micro_rom(&[0; 100]), "wrong size");
+        let mut rom = vec![0u8; 4096];
+        rom[0x234] = 0x5A;
+        assert!(adb.load_micro_rom(&rom));
+        assert_eq!(ask(&mut adb, &[0x09, 0x34, 0x12]), 0x5A);
+        assert_eq!(
+            ask(&mut adb, &[0x09, 0x34, 0x32]),
+            0x5A,
+            "addresses wrap at 8K"
+        );
+        let mut short = vec![0u8; 3072];
+        short[0] = 0x77;
+        assert!(adb.load_micro_rom(&short));
+        assert_eq!(
+            ask(&mut adb, &[0x09, 0x00, 0x14]),
+            0x77,
+            "3072 bytes start at $1400"
+        );
+        assert_eq!(ask(&mut adb, &[0x09, 0x00, 0x10]), 0, "below it reads 0");
     }
 }

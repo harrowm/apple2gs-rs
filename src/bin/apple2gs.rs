@@ -987,6 +987,12 @@ fn main() -> eframe::Result<()> {
             eprintln!("apple2gs: charrom.bin is not 1280 bytes; using the built-in font");
         }
     }
+    // An optional dump of the ADB microcontroller's ROM (4096 bytes from $1000, or 3072 from $1400).
+    if let Ok(bytes) = std::fs::read(rom_path.with_file_name("adbrom.bin")) {
+        if !gs.hw.adb.load_micro_rom(&bytes) {
+            eprintln!("apple2gs: adbrom.bin is not 4096 or 3072 bytes; ignoring it");
+        }
+    }
     let mut floppy_name = None;
     let mut floppy525_names: [Option<String>; 2] = [None, None];
     while let Some(path) = args.next() {

@@ -148,3 +148,12 @@ second disk. Either of these passes it (answer Y at the prompt):
   blank.po BLANK 1600`, then `apple2gs roms/ROM3.bin diag.po blank.po`).
 With nothing else attached it fails: it removes the boot disk's own unit from the ProDOS device list and finds nothing else.
 It briefly writes `testfile` to the diagnostic image itself, so use a copy.
+
+ADB Keyboard Test: its first step is the ROM's own microcontroller self-test (ROM routine at `$FF6F11`). It sends command `$0D`
+and takes the byte as the micro's version (6 or more: the ROM starts at `$1000`, else `$1400`), reads the whole micro ROM a
+byte at a time with command `$09` (address low, high), adds up its 16-bit words from offset 0 with the carry chained, and
+accepts `$2672` (or `$F772`). We do not have the micro's ROM, so the emulator serves a stand-in that is all zero but the first
+word (`$2672`), which passes. After that the test shows its keyboard layout screen and waits for keys (press Control-C to exit).
+If you have a dump of your own machine's micro ROM (4096 bytes from `$1000`, or 3072 from `$1400`), put it beside the ROM as
+`roms/adbrom.bin` and the emulator serves that instead (never committed). Found by tracing the diagnostic and disassembling
+the ROM.
