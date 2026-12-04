@@ -200,3 +200,184 @@ impl Hw {
         ((self.vertical_count() as u8 & 1) << 7) | h
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hw() -> Hw {
+        let rom: Vec<u8> = (0..0x40000u32).map(|i| (i as u8) ^ 0x5A).collect();
+        Hw::new(rom, 1024).unwrap()
+    }
+
+    #[test]
+    fn memory_and_video_switches_are_set_by_write_and_read_back_in_bit_7() {
+        let mut h = hw();
+        // (clear address, status address): writing the even address clears, the odd one sets.
+        for (reg, status) in [
+            (0x00u16, 0x18u16),
+            (0x02, 0x13),
+            (0x04, 0x14),
+            (0x06, 0x15),
+            (0x08, 0x16),
+            (0x0A, 0x17),
+            (0x0C, 0x1F),
+            (0x0E, 0x1E),
+        ] {
+            h.io_write(0xC000 + reg + 1, 0);
+            assert_eq!(h.io_read(0xC000 + status) & 0x80, 0x80, "set {reg:02X}");
+            h.io_write(0xC000 + reg, 0);
+            assert_eq!(h.io_read(0xC000 + status) & 0x80, 0, "clear {reg:02X}");
+        }
+        // The display switches change on a read or a write of either address.
+        for (clear, status) in [(0x50u16, 0x1Au16), (0x52, 0x1B), (0x54, 0x1C), (0x56, 0x1D)] {
+            h.io_read(0xC000 + clear + 1);
+            assert_eq!(h.io_read(0xC000 + status) & 0x80, 0x80);
+            h.io_write(0xC000 + clear, 0);
+            assert_eq!(h.io_read(0xC000 + status) & 0x80, 0);
+        }
+        h.io_read(0xC058);
+        h.io_read(0xC05F);
+        assert!(h.sw.an[3], "AN3 set by $C05F");
+        h.io_read(0xC05E);
+        assert!(!h.sw.an[3]);
+        // Language card and the bank 2 / read-RAM status bits.
+        h.io_read(0xC083);
+        h.io_read(0xC083);
+        assert_eq!(h.io_read(0xC012) & 0x80, 0x80, "language card RAM read");
+        assert_eq!(h.io_read(0xC011) & 0x80, 0x80, "bank 2");
+        h.io_write(0xC081, 0);
+    }
+
+    #[test]
+    fn plain_registers_read_back_what_was_written() {
+        let mut h = hw();
+        for (reg, value) in [
+            (0x21u16, 0x55u8),
+            (0x22, 0xF4),
+            (0x29, 0xC1),
+            (0x2B, 0x12),
+            (0x2D, 0x40),
+            (0x33, 0x9C),
+            (0x35, 0x1E),
+            (0x36, 0x84),
+            (0x31, 0x40),
+        ] {
+            h.io_write(0xC000 + reg, value);
+            assert_eq!(h.io_read(0xC000 + reg), value, "register {reg:02X}");
+        }
+        // The border register keeps seven bits and reads back six.
+        h.io_write(0xC034, 0x0B);
+        assert_eq!(h.io_read(0xC034), 0x0B);
+        // The state register packs the memory switches.
+        h.io_write(0xC068, 0x80);
+        assert!(h.sw.altzp);
+        assert_eq!(h.io_read(0xC068) & 0x80, 0x80);
+        // Interrupt enables keep five bits; the VGC enables keep two.
+        h.io_write(0xC041, 0xFF);
+        assert_eq!(h.io_read(0xC041), 0x1F);
+        h.io_write(0xC023, 0xFF);
+        assert_eq!(h.irq.vgc_enable, 0x06);
+    }
+
+    #[test]
+    fn the_clock_chip_is_reached_through_the_border_register() {
+        let mut h = hw();
+        // Start a write of RAM location 5 (command bytes are clocked through $C033), then read it.
+        h.io_write(0xC033, 0x00);
+        h.io_write(0xC034, 0x80 | 0x20); // start a transfer, last byte, write
+        let _ = h.io_read(0xC034);
+        assert_eq!(h.io_read(0xC034) & 0x80, 0, "transfers complete at once");
+    }
+
+    #[test]
+    fn counters_and_vertical_blanking_follow_the_beam() {
+        let mut h = hw();
+        h.time = clock::TICKS_PER_LINE * 10;
+        let v10 = h.io_read(0xC02E);
+        h.time = clock::TICKS_PER_LINE * 100;
+        assert_ne!(h.io_read(0xC02E), v10);
+        // The horizontal counter is 0 on the long first cycle and counts from $40 after.
+        h.time = clock::TICKS_PER_LINE * 100;
+        assert_eq!(h.io_read(0xC02F) & 0x7F, 0);
+        h.time += clock::TICKS_PER_LINE / 2;
+        assert!(h.io_read(0xC02F) & 0x7F >= 0x40);
+        // $C019 is low during vertical blanking.
+        h.time = clock::TICKS_PER_LINE * 230;
+        assert!(h.in_vblank());
+        assert_eq!(h.io_read(0xC019) & 0x80, 0);
+        h.time = clock::TICKS_PER_LINE * 50;
+        assert_eq!(h.io_read(0xC019) & 0x80, 0x80);
+    }
+
+    #[test]
+    fn keyboard_strobe_speaker_and_unknown_registers() {
+        let mut h = hw();
+        h.adb.key_down(b'A');
+        assert_eq!(h.io_read(0xC000), 0xC1, "key with the strobe set");
+        assert_eq!(h.io_read(0xC010) & 0x80, 0x80, "any key down");
+        h.io_write(0xC010, 0);
+        assert_eq!(h.io_read(0xC000) & 0x80, 0, "strobe cleared");
+        h.io_read(0xC030);
+        h.io_write(0xC030, 0);
+        // An unmodelled address is counted, in each direction.
+        assert_eq!(h.io_read(0xC0F5), 0);
+        h.io_write(0xC0F5, 1);
+        h.io_write(0xC0F5, 1);
+        assert_eq!(h.unknown_io[&0xC0F5], (1, 2));
+    }
+
+    #[test]
+    fn peripherals_are_reachable_through_their_registers() {
+        let mut h = hw();
+        // ADB data and status, mouse and modifier registers.
+        h.io_write(0xC027, 0);
+        let _ = h.io_read(0xC027);
+        h.io_write(0xC026, 0);
+        let _ = h.io_read(0xC026);
+        let _ = h.io_read(0xC024);
+        h.adb.modifiers = 0x41;
+        assert_eq!(h.io_read(0xC025), 0x41);
+        // The serial chip and the sound chip.
+        let _ = h.io_read(0xC038);
+        h.io_write(0xC038, 0);
+        h.io_write(0xC03E, 0x00);
+        h.io_write(0xC03F, 0x12);
+        h.io_write(0xC03C, 0x00);
+        let _ = h.io_read(0xC03D);
+        // Interrupt flags and the VGC register.
+        assert_eq!(h.io_read(0xC046), h.irq.flags);
+        let _ = h.io_read(0xC023);
+        h.irq.flags = 0xFF;
+        assert_eq!(h.io_read(0xC047), 0);
+        h.io_write(0xC047, 0);
+        h.io_write(0xC032, 0x00);
+        // The ROM's vector stubs at $C071-$C07F.
+        let want = h.rom[h.rom.len() - 0x10000 + 0xC075];
+        assert_eq!(h.io_read(0xC075), want);
+        // The IWM: touching its motor line shows in the status register.
+        h.io_read(0xC0E9);
+        h.io_read(0xC0ED);
+        assert_ne!(h.io_read(0xC0EE) & 0x20, 0);
+        h.io_write(0xC0EF, 0x1F);
+    }
+
+    #[test]
+    fn game_port_registers() {
+        let mut h = hw();
+        h.gameport.connected = true;
+        h.gameport.axes[0] = 255;
+        h.gameport.buttons = [true, false, true, true];
+        assert_eq!(h.io_read(0xC061) & 0x80, 0x80);
+        assert_eq!(h.io_read(0xC062) & 0x80, 0);
+        assert_eq!(h.io_read(0xC063) & 0x80, 0x80);
+        assert_eq!(h.io_read(0xC060) & 0x80, 0x80);
+        h.adb.buttons[1] = true;
+        assert_eq!(h.io_read(0xC062) & 0x80, 0x80, "the Option key is button 1");
+        h.io_write(0xC070, 0);
+        assert_eq!(h.io_read(0xC064) & 0x80, 0x80);
+        h.io_read(0xC070);
+        h.time += 50_000;
+        assert_eq!(h.io_read(0xC064) & 0x80, 0, "timed out");
+    }
+}

@@ -322,4 +322,49 @@ mod tests {
         adb.clear_strobe();
         assert!(!adb.irq());
     }
+
+    #[test]
+    fn every_command_takes_its_parameters_and_unknown_ones_are_recorded() {
+        let mut adb = Adb::default();
+        // (command, parameter count): each is complete after exactly that many bytes.
+        for (cmd, n) in [
+            (0x04u8, 1usize),
+            (0x06, 3),
+            (0x07, 8),
+            (0x08, 2),
+            (0x09, 2),
+            (0x0A, 2),
+            (0x0F, 1),
+        ] {
+            adb.write_data(cmd);
+            for _ in 0..n {
+                adb.write_data(0x01);
+            }
+            assert!(adb.command.is_none(), "{cmd:02X} finished");
+        }
+        // Commands with no parameters answer at once; some answer with data.
+        for cmd in [0x00u8, 0x01, 0x0C, 0x0D, 0x0E, 0x10] {
+            adb.write_data(cmd);
+        }
+        adb.write_data(0xEE);
+        assert_eq!(adb.unknown_commands, vec![0xEE]);
+        // The data register is full while an answer waits, which the status shows.
+        let mut adb = Adb::default();
+        adb.write_data(0x0B);
+        assert_ne!(adb.read_status() & status::DATA_FULL, 0);
+    }
+
+    #[test]
+    fn mode_bits_are_set_and_cleared_and_a_key_command_presses_a_key() {
+        let mut adb = Adb::default();
+        adb.write_data(0x04);
+        adb.write_data(0x06);
+        assert_eq!(adb.mode, 0x06);
+        adb.write_data(0x05);
+        adb.write_data(0x02);
+        assert_eq!(adb.mode, 0x04);
+        adb.write_data(0x0F);
+        adb.write_data(0x41);
+        assert_eq!(adb.read_key(), 0xC1);
+    }
 }

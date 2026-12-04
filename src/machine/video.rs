@@ -866,4 +866,103 @@ mod tests {
         );
         assert_eq!(f.pixel(600, 10), 0x0000FF, "right half after it");
     }
+
+    #[test]
+    fn every_character_code_has_a_glyph_and_flash_or_inverse_follows_the_set() {
+        let mut h = hw();
+        for alt in [false, true] {
+            h.sw.altchar = alt;
+            for code in 0..=255u8 {
+                for fy in 0..8 {
+                    let (bits, _) = h.glyph_row(code, fy, false);
+                    assert_eq!(bits & 0x80, 0, "code {code:02X} row {fy} fits seven pixels");
+                }
+            }
+        }
+        h.sw.altchar = false;
+        assert!(!h.glyph_row(0x41, 0, false).1 && h.glyph_row(0x01, 0, false).1);
+        assert!(
+            h.glyph_row(0x41, 0, true).1,
+            "flashing letters invert on the flash half"
+        );
+        h.sw.altchar = true;
+        assert!(
+            !h.glyph_row(0x41, 0, true).1,
+            "no flash with the alternate set"
+        );
+        assert_eq!(
+            h.glyph_row(0x41, 0, false).0,
+            0x7F,
+            "MouseText shows as a block"
+        );
+        assert_eq!(h.glyph_row(0x7F, 0, false), (0x7F, false));
+        assert_eq!(
+            h.glyph_row(0xC1, 0, false),
+            h.glyph_row(0x41 | 0x80, 0, false)
+        );
+    }
+
+    #[test]
+    fn double_lores_uses_both_banks_and_rotates_the_auxiliary_nibble() {
+        let mut h = hw();
+        h.sw.text = false;
+        h.sw.hires = false;
+        h.sw.col80 = true;
+        h.sw.an[3] = false;
+        h.slow_ram[0x400] = 0x01; // main, first column pair
+        h.slow_ram[0x1_0400] = 0x08; // auxiliary
+        let f = h.render_frame(false);
+        // The first 7-dot cell is auxiliary's nibble 8 rotated to 1, the next main's nibble 1.
+        assert_eq!(apple_px(&f, 0, 0), APPLE_COLORS[1]);
+        assert_eq!(apple_px(&f, 7, 0), APPLE_COLORS[1]);
+        assert_eq!(apple_px(&f, 14, 0), APPLE_COLORS[0]);
+    }
+
+    #[test]
+    fn composite_double_hires_decodes_the_dots_instead_of_taking_nibbles() {
+        let mut h = hw();
+        h.sw.text = false;
+        h.sw.hires = true;
+        h.sw.col80 = true;
+        h.sw.an[3] = false;
+        for col in 0..40 {
+            h.slow_ram[0x2000 + col] = 0x2B;
+            h.slow_ram[0x1_2000 + col] = 0x16;
+        }
+        let rgb = h.render_frame(false);
+        h.ntsc = true;
+        let composite = h.render_frame(false);
+        let differing = (0..560).filter(|&x| apple_px(&rgb, x, 0) != apple_px(&composite, x, 0));
+        assert!(differing.count() > 100);
+        // Black stays black: with nothing lit there is no colour at all.
+        h.slow_ram[0x2000..0x2028].fill(0);
+        h.slow_ram[0x1_2000..0x1_2028].fill(0);
+        let blank = h.render_frame(false);
+        assert_eq!(apple_px(&blank, 100, 0), 0);
+    }
+
+    #[test]
+    fn super_hires_640_mode_and_fill_mode() {
+        let mut h = hw();
+        h.newvideo = 0xC1;
+        // Palette 0: colours 0..15 distinct; line 0 is 640 mode, line 1 fill mode, line 2 plain.
+        for i in 0..16usize {
+            let v = (i as u16) * 0x111;
+            h.slow_ram[0x1_9E00 + i * 2] = v as u8;
+            h.slow_ram[0x1_9E00 + i * 2 + 1] = (v >> 8) as u8;
+        }
+        h.slow_ram[0x1_9D00] = 0x80;
+        h.slow_ram[0x1_9D01] = 0x20;
+        h.slow_ram[0x1_2000] = 0b00_01_10_11; // four 2-bit pixels in the first byte
+        h.slow_ram[0x1_2000 + 160] = 0x30; // colour 3, then 0 (filled with 3)
+        let f = h.render_frame(false);
+        let px = |x: usize, line: usize| f.pixel(x, line * 2);
+        let colours: Vec<u32> = (0..4).map(|p| px(p, 0)).collect();
+        assert!(
+            colours.windows(2).all(|w| w[0] != w[1]),
+            "640 mode: four different dots"
+        );
+        assert_eq!(px(4, 1), px(6, 1), "fill mode repeats the last colour");
+        assert_ne!(px(0, 1), 0);
+    }
 }

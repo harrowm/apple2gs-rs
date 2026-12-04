@@ -86,6 +86,8 @@ pub struct Gs {
     floppy35: Option<Vec<u8>>,
     /// The same for the two 5.25" drives: the file's bytes and its extension.
     floppy525: [Option<(Vec<u8>, String)>; 2],
+    /// Print each firmware-level disk call to stderr (set by the `DISK_TRACE` environment variable).
+    pub disk_trace: bool,
 }
 
 fn bytes_and_ext(bytes: Vec<u8>, ext: String) -> (Vec<u8>, String) {
@@ -101,6 +103,7 @@ impl Gs {
             hw: Hw::new(rom, ram_kb)?,
             floppy35: None,
             floppy525: [None, None],
+            disk_trace: std::env::var_os("DISK_TRACE").is_some(),
         };
         gs.reset();
         Ok(gs)
@@ -245,7 +248,7 @@ impl Gs {
             | u16::from(self.hw.peek(u32::from(sp.wrapping_add(2)))) << 8;
         let inline = u32::from(ret.wrapping_add(1));
         let mut resume = inline;
-        if std::env::var_os("DISK_TRACE").is_some() {
+        if self.disk_trace {
             let h = &self.hw;
             if smartport_call {
                 let list = u32::from(h.peek(inline + 1)) | u32::from(h.peek(inline + 2)) << 8;
@@ -337,5 +340,250 @@ impl Bus for Hw {
 
     fn take_nmi_edge(&mut self) -> bool {
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A machine with a synthetic ROM that resets to `$0300`, where `program` is placed.
+    fn gs_running(program: &[u8]) -> Gs {
+        let mut rom = vec![0u8; 0x40000];
+        rom[0x3FFFC] = 0x00;
+        rom[0x3FFFD] = 0x03;
+        let mut gs = Gs::new(rom, 1024).unwrap();
+        for (i, b) in program.iter().enumerate() {
+            gs.hw.poke(0x300 + i as u32, *b);
+        }
+        gs
+    }
+
+    /// Eight blocks, block `n` filled with `0x10 + n`.
+    fn blocks() -> Vec<u8> {
+        (0..8 * 512).map(|i| 0x10 + (i / 512) as u8).collect()
+    }
+
+    /// `JSR entry` for a ProDOS read of block 1 into `$2000`, then spin.
+    fn prodos_read(entry: u16) -> Vec<u8> {
+        vec![
+            0xA9,
+            0x01,
+            0x85,
+            0x42, // command: read
+            0xA9,
+            0x70,
+            0x85,
+            0x43, // unit: slot 7 drive 1
+            0xA9,
+            0x00,
+            0x85,
+            0x44,
+            0xA9,
+            0x20,
+            0x85,
+            0x45, // buffer $2000
+            0xA9,
+            0x01,
+            0x85,
+            0x46,
+            0xA9,
+            0x00,
+            0x85,
+            0x47, // block 1
+            0x20,
+            entry as u8,
+            (entry >> 8) as u8, // JSR entry
+            0x4C,
+            0x1B,
+            0x03, // spin
+        ]
+    }
+
+    #[test]
+    fn a_prodos_call_to_the_slot_7_firmware_reads_a_block() {
+        let mut gs = gs_running(&prodos_read(smartport::PRODOS_ENTRY));
+        gs.hw.slot_reg = 0x80; // slot 7 is a card, not internal ROM
+        gs.hw.smartport.insert(blocks(), true, None);
+        gs.run_ticks(20_000);
+        assert_eq!(gs.hw.peek(0x2000), 0x11);
+        assert_eq!(gs.hw.peek(0x21FF), 0x11);
+        assert_eq!(gs.cpu.regs.pc, 0x031B, "returned from the call and spun");
+        assert_eq!(gs.cpu.regs.a & 0xFF, 0, "no error");
+    }
+
+    #[test]
+    fn a_smartport_call_with_inline_parameters_reads_a_block() {
+        let mut program = vec![
+            0x20,
+            smartport::SMARTPORT_ENTRY as u8,
+            (smartport::SMARTPORT_ENTRY >> 8) as u8,
+            0x01, // READBLOCK
+            0x00,
+            0x04, // parameter list at $0400
+            0x4C,
+            0x06,
+            0x03, // spin
+        ];
+        program.resize(0x100, 0);
+        let mut gs = gs_running(&program);
+        for (i, b) in [3u8, 1, 0x00, 0x30, 2, 0, 0].iter().enumerate() {
+            gs.hw.poke(0x400 + i as u32, *b);
+        }
+        gs.hw.slot_reg = 0x80;
+        gs.hw.smartport.insert(blocks(), true, None);
+        gs.run_ticks(20_000);
+        assert_eq!(gs.hw.peek(0x3000), 0x12, "block 2 arrived");
+        assert_eq!(gs.cpu.regs.pc, 0x0306);
+    }
+
+    #[test]
+    fn the_built_in_slot_5_entries_answer_the_same_calls() {
+        let mut gs = gs_running(&prodos_read(smartport::SLOT5_PRODOS_ENTRY));
+        gs.hw.smartport.insert(blocks(), true, None);
+        gs.run_ticks(20_000);
+        assert_eq!(gs.hw.peek(0x2000), 0x11);
+        // With a real 3.5" disk in the IWM the ROM's own driver is left to do it.
+        let mut gs = gs_running(&prodos_read(smartport::SLOT5_PRODOS_ENTRY));
+        gs.hw.smartport.insert(blocks(), true, None);
+        gs.hw.iwm.insert35(0, vec![0; 819_200]);
+        assert!(gs.at_disk_entry().is_none());
+        gs.hw.iwm.drives[0].disk = None;
+        gs.cpu.regs.pc = smartport::SLOT5_SMARTPORT_ENTRY;
+        assert!(gs.at_disk_entry().is_some());
+        gs.run_ticks(5_000);
+        assert_eq!(gs.hw.peek(0x2000), 0, "no firmware-level read");
+    }
+
+    #[test]
+    fn disk_entries_are_ignored_outside_bank_zero_and_elsewhere() {
+        let mut gs = gs_running(&[0xEA]);
+        gs.hw.slot_reg = 0x80;
+        gs.hw.smartport.insert(blocks(), true, None);
+        gs.cpu.regs.pc = smartport::PRODOS_ENTRY;
+        assert!(gs.at_disk_entry().is_some());
+        gs.cpu.regs.pc = smartport::SMARTPORT_ENTRY;
+        assert!(gs.at_disk_entry().is_some());
+        gs.cpu.regs.pbr = 1;
+        assert!(gs.at_disk_entry().is_none());
+        gs.cpu.regs.pbr = 0;
+        gs.cpu.regs.pc = 0x0300;
+        assert!(gs.at_disk_entry().is_none());
+    }
+
+    fn temp(name: &str, bytes: &[u8]) -> std::path::PathBuf {
+        let p = std::env::temp_dir().join(format!("a2gs_mod_{name}_{}", std::process::id()));
+        std::fs::write(&p, bytes).unwrap();
+        p
+    }
+
+    #[test]
+    fn floppies_go_in_the_drive_that_fits_them() {
+        let mut gs = gs_running(&[0xEA]);
+        let big = temp("big.po", &vec![0u8; 819_200]);
+        assert_eq!(gs.insert_floppy(&big).unwrap(), FloppySlot::ThreeFive);
+        assert!(gs.hw.iwm.has_disk35());
+        let small = temp("small.dsk", &vec![0u8; gcr525::DISK_BYTES]);
+        assert_eq!(
+            gs.insert_floppy(&small).unwrap(),
+            FloppySlot::FiveTwentyFive(0)
+        );
+        assert_eq!(
+            gs.insert_floppy(&small).unwrap(),
+            FloppySlot::FiveTwentyFive(1)
+        );
+        assert!(gs.hw.iwm.has_disk525());
+        let nib = temp("x.nib", &vec![0u8; gcr525::NIB_BYTES]);
+        assert!(gs.insert_floppy(&nib).is_ok());
+        // Wrong sizes and missing files are errors, not panics.
+        let odd = temp("odd.po", &[1, 2, 3]);
+        assert!(gs.insert_floppy(&odd).is_err());
+        assert!(gs.insert_disk35(&odd).is_err());
+        assert!(gs.insert_disk525(&odd, 0).is_err());
+        let missing = std::path::Path::new("/nonexistent/a2gs.dsk");
+        assert!(gs.insert_floppy(missing).is_err());
+        assert!(gs.insert_disk35(missing).is_err());
+        assert!(gs.insert_disk525(missing, 0).is_err());
+        assert!(gs.insert_disk(missing, false).is_err());
+        for p in [big, small, nib, odd] {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+
+    #[test]
+    fn a_hard_disk_image_is_a_slot_7_unit() {
+        let mut gs = gs_running(&[0xEA]);
+        let p = temp("hd.po", &blocks());
+        gs.insert_disk(&p, false).unwrap();
+        assert_eq!(gs.hw.smartport.units.len(), 1);
+        let _ = std::fs::remove_file(p);
+    }
+
+    #[test]
+    fn a_power_cycle_restores_both_kinds_of_floppy_and_resizes_ram() {
+        let mut gs = gs_running(&[0xEA]);
+        let a = temp("pc.po", &vec![0u8; 819_200]);
+        let b = temp("pc.dsk", &vec![0u8; gcr525::DISK_BYTES]);
+        gs.insert_floppy(&a).unwrap();
+        gs.insert_floppy(&b).unwrap();
+        gs.hw.iwm.drives[0].disk = None;
+        gs.hw.iwm.drives525[0].disk = None;
+        gs.set_ram_kb(2048).unwrap();
+        assert_eq!(gs.hw.ram_kb(), 2048);
+        assert!(gs.hw.iwm.has_disk35() && gs.hw.iwm.has_disk525());
+        assert!(gs.set_ram_kb(100).is_err(), "not a multiple of 64");
+        for p in [a, b] {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+
+    #[test]
+    fn disk_calls_can_be_traced_without_changing_what_they_do() {
+        for entry in [smartport::PRODOS_ENTRY, smartport::SMARTPORT_ENTRY] {
+            let mut program = prodos_read(entry);
+            if entry == smartport::SMARTPORT_ENTRY {
+                // The same program, but the call is followed by its inline command bytes.
+                program.truncate(24);
+                program.extend([0x20, entry as u8, (entry >> 8) as u8, 0x01, 0x00, 0x04]);
+                program.extend([0x4C, 0x1E, 0x03]);
+            }
+            let mut gs = gs_running(&program);
+            gs.hw.slot_reg = 0x80;
+            gs.disk_trace = true;
+            for (i, b) in [3u8, 1, 0x00, 0x20, 1, 0, 0].iter().enumerate() {
+                gs.hw.poke(0x400 + i as u32, *b);
+            }
+            gs.hw.smartport.insert(blocks(), true, None);
+            gs.run_ticks(20_000);
+            assert_eq!(gs.hw.peek(0x2000), 0x11);
+        }
+    }
+
+    #[test]
+    fn a_disk_with_a_wrong_size_for_the_3_5_inch_drive_is_refused_with_its_size() {
+        let mut gs = gs_running(&[0xEA]);
+        let p = temp("sz.po", &vec![0u8; 4096]);
+        let e = gs.insert_disk35(&p).unwrap_err();
+        assert!(e.contains("4096"));
+        let _ = std::fs::remove_file(p);
+    }
+
+    #[test]
+    fn audio_unknown_io_and_the_bus_plumbing() {
+        let mut gs = gs_running(&[0xAD, 0xF5, 0xC0, 0x4C, 0x03, 0x03]); // LDA $C0F5; JMP *
+        gs.run_ticks(30_000);
+        assert!(gs.unknown_io().contains_key(&0xC0F5));
+        assert!(
+            gs.take_audio().len() > 100,
+            "time has passed, so samples were made"
+        );
+        // The bus entry points the CPU uses.
+        assert_eq!(Bus::read_vector(&mut gs.hw, 0xFFFC), 0x00);
+        let t = gs.hw.time;
+        Bus::idle(&mut gs.hw, 0);
+        Bus::idle_write_locked(&mut gs.hw, 0, 0);
+        assert!(gs.hw.time > t, "internal cycles take time");
+        assert!(!Bus::take_nmi_edge(&mut gs.hw));
+        assert!(!Bus::irq_asserted(&mut gs.hw));
     }
 }

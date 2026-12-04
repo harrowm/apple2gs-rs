@@ -78,7 +78,12 @@ impl Settings {
     /// Load the saved settings, or the defaults if there are none. The message describes a file that
     /// exists but could not be used.
     pub fn load() -> (Settings, Option<String>) {
-        let Some(path) = Self::path() else {
+        Self::load_from(Self::path())
+    }
+
+    /// `load` from a given settings file (none: no home folder, so the defaults).
+    fn load_from(path: Option<PathBuf>) -> (Settings, Option<String>) {
+        let Some(path) = path else {
             return (Settings::default(), None);
         };
         match std::fs::read_to_string(&path) {
@@ -101,7 +106,12 @@ impl Settings {
     }
 
     pub fn save(&self) -> Result<(), String> {
-        let path = Self::path().ok_or("no home folder to save the settings in")?;
+        self.save_to(Self::path())
+    }
+
+    /// `save` to a given settings file.
+    fn save_to(&self, path: Option<PathBuf>) -> Result<(), String> {
+        let path = path.ok_or("no home folder to save the settings in")?;
         if let Some(folder) = path.parent() {
             std::fs::create_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
         }
@@ -155,5 +165,63 @@ mod tests {
             (bad.ram_kb, bad.speed, bad.volume, bad.mouse_speed),
             (1024, 32.0, 1.0, 0.25)
         );
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("a2gs_settings_{name}_{}", std::process::id()))
+    }
+
+    #[test]
+    fn settings_round_trip_through_a_file_and_create_the_folder() {
+        let dir = scratch("rt");
+        let path = dir.join("nested").join("settings.json");
+        let saved = Settings {
+            ram_kb: 2048,
+            speed: 2.0,
+            muted: true,
+            ntsc: false,
+            ..Settings::default()
+        };
+        saved.save_to(Some(path.clone())).unwrap();
+        let (loaded, problem) = Settings::load_from(Some(path));
+        assert_eq!(problem, None);
+        assert_eq!(loaded, saved);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_missing_file_gives_defaults_and_a_bad_one_says_so() {
+        let dir = scratch("bad");
+        std::fs::create_dir_all(&dir).unwrap();
+        let (s, problem) = Settings::load_from(Some(dir.join("none.json")));
+        assert_eq!((s, problem), (Settings::default(), None));
+        let junk = dir.join("junk.json");
+        std::fs::write(&junk, "{ not json").unwrap();
+        let (s, problem) = Settings::load_from(Some(junk));
+        assert_eq!(s, Settings::default());
+        assert!(problem.unwrap().contains("not valid settings"));
+        // A directory where the file should be cannot be read.
+        let (_, problem) = Settings::load_from(Some(dir.clone()));
+        assert!(problem.unwrap().contains("cannot read"));
+        assert_eq!(Settings::load_from(None), (Settings::default(), None));
+        assert!(Settings::default().save_to(None).is_err());
+        // The folder cannot be created under a file.
+        let blocker = dir.join("blocker");
+        std::fs::write(&blocker, "x").unwrap();
+        assert!(
+            Settings::default()
+                .save_to(Some(blocker.join("a").join("s.json")))
+                .is_err()
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_default_path_and_wrappers_use_the_home_folder() {
+        // Whatever the machine's home is, the path ends in the settings file's place.
+        if let Some(p) = Settings::path() {
+            assert!(p.ends_with(".config/apple2gs-rs/settings.json"));
+        }
+        let _ = Settings::load();
     }
 }

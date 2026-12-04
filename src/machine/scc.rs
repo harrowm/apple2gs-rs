@@ -95,4 +95,29 @@ mod tests {
         assert_eq!(scc.ch[0].wr[15], 0x11);
         assert_eq!(scc.ch[0].pointer, 3);
     }
+
+    #[test]
+    fn data_ports_and_the_other_read_registers_answer_quietly() {
+        let mut scc = Scc::default();
+        scc.write(2, 0x55);
+        scc.write(3, 0x55);
+        assert_eq!((scc.read(2), scc.read(3)), (0, 0));
+        // Registers 2, 3 and 10 read back what the model keeps (or nothing), 12, 13 and 15 echo writes.
+        for (r, want) in [
+            (2u8, 0x33u8),
+            (3, 0),
+            (10, 0),
+            (12, 0x44),
+            (13, 0x55),
+            (15, 0x66),
+            (7, 0),
+        ] {
+            scc.write(1, r & 7 | if r >= 8 { 0x08 } else { 0 });
+            if matches!(r, 2 | 12 | 13 | 15) {
+                scc.write(1, want);
+                scc.write(1, r & 7 | if r >= 8 { 0x08 } else { 0 });
+            }
+            assert_eq!(scc.read(1), want, "register {r}");
+        }
+    }
 }

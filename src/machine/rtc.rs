@@ -207,4 +207,62 @@ mod tests {
         assert_eq!(read_after(&mut rtc, &[0x84]), 0x56);
         assert_eq!(read_after(&mut rtc, &[0x8C]), 0x12);
     }
+
+    #[test]
+    fn the_test_and_write_protect_registers_and_odd_commands() {
+        let mut rtc = Rtc::default();
+        let mut d = 0x30; // write the test register
+        rtc.transfer(&mut d, false, false);
+        d = 0x5A;
+        rtc.transfer(&mut d, false, true);
+        d = 0x80 | 0x30; // read it back
+        rtc.transfer(&mut d, true, false);
+        rtc.transfer(&mut d, true, true);
+        assert_eq!(d, 0x5A);
+        d = 0x34; // write protect on
+        rtc.transfer(&mut d, false, false);
+        d = 0x80;
+        rtc.transfer(&mut d, false, true);
+        assert!(rtc.write_protect);
+        d = 0x80 | 0x34;
+        rtc.transfer(&mut d, true, false);
+        rtc.transfer(&mut d, true, true);
+        assert_eq!(d, 0x80);
+        // Protected BRAM ignores a write; an unknown command leaves the chip idle.
+        d = 0x41;
+        rtc.transfer(&mut d, false, false);
+        d = 0x77;
+        rtc.transfer(&mut d, false, true);
+        assert_eq!(rtc.bram[0], 0);
+        d = 0x2F;
+        rtc.transfer(&mut d, false, true);
+        assert!(matches!(rtc.state, State::Idle));
+    }
+
+    #[test]
+    fn the_seconds_registers_set_and_read_each_byte() {
+        let mut rtc = Rtc::default();
+        for n in 0..4u8 {
+            let mut d = n << 2;
+            rtc.transfer(&mut d, false, false);
+            d = 0x11 * (n + 1);
+            rtc.transfer(&mut d, false, true);
+        }
+        assert_eq!(rtc.seconds, 0x4433_2211);
+        let mut d = 0x80 | 0x04;
+        rtc.transfer(&mut d, true, false);
+        rtc.transfer(&mut d, true, true);
+        assert_eq!(d, 0x22);
+    }
+
+    #[test]
+    fn the_host_clock_gives_a_date_after_2020_in_mac_seconds() {
+        let mut rtc = Rtc::default();
+        rtc.set_from_host();
+        assert!(
+            rtc.seconds > 3_660_000_000,
+            "seconds since 1904: {}",
+            rtc.seconds
+        );
+    }
 }

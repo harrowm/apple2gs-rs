@@ -147,7 +147,7 @@ fn nibbles_to_bits(nibbles: &[u8]) -> Vec<bool> {
 
 /// A disk as a set of tracks of bits, and which track each quarter-track position reads. This is
 /// the shape of a WOZ file; the simpler formats are converted to it on insertion.
-#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Disk525 {
     pub tracks: Vec<Vec<bool>>,
     /// For quarter-track position 0..160, the index in `tracks` (or none).
@@ -441,5 +441,94 @@ mod tests {
         woz[data_block * 512 + 1] = 0xAA;
         let d = Disk525::from_woz(&woz).unwrap();
         assert_eq!(bytes_of(d.bits_at(0)), [0xD5, 0xAA]);
+    }
+
+    /// A WOZ file with the given chunks (id, body) after a valid header.
+    fn woz_with(magic: &[u8; 4], chunks: &[(&[u8; 4], Vec<u8>)]) -> Vec<u8> {
+        let mut w = magic.to_vec();
+        w.extend_from_slice(&[0xFF, 0x0A, 0x0D, 0x0A, 0, 0, 0, 0]);
+        for (id, body) in chunks {
+            w.extend_from_slice(*id);
+            w.extend_from_slice(&(body.len() as u32).to_le_bytes());
+            w.extend_from_slice(body);
+        }
+        w
+    }
+
+    #[test]
+    fn damaged_woz_files_are_refused_with_a_reason() {
+        let err = |b: &[u8]| Disk525::from_woz(b).unwrap_err();
+        assert!(err(b"WO").contains("short"));
+        assert!(err(b"JUNKJUNKJUNKJUNK").contains("not a WOZ"));
+        assert!(err(b"WOZ2\0\0\0\0\0\0\0\0").contains("header"));
+        let info = vec![0u8; 60];
+        let tmap = vec![0xFFu8; 160];
+        // Missing chunks, one after another.
+        assert!(err(&woz_with(b"WOZ2", &[])).contains("INFO"));
+        assert!(err(&woz_with(b"WOZ2", &[(b"INFO", info.clone())])).contains("TMAP"));
+        assert!(
+            err(&woz_with(
+                b"WOZ2",
+                &[(b"INFO", info.clone()), (b"TMAP", tmap.clone())]
+            ))
+            .contains("TRKS")
+        );
+        // A chunk longer than the file.
+        let mut cut = woz_with(b"WOZ2", &[(b"INFO", info.clone())]);
+        cut.truncate(cut.len() - 10);
+        assert!(err(&cut).contains("past the end"));
+        // A 3.5 inch image, an unknown chunk (skipped), and tracks that are not there.
+        let mut three_five = info.clone();
+        three_five[1] = 2;
+        let full = |info: Vec<u8>, tmap: Vec<u8>, trks: Vec<u8>, magic: &[u8; 4]| {
+            woz_with(
+                magic,
+                &[
+                    (b"META", vec![1, 2, 3]),
+                    (b"INFO", info),
+                    (b"TMAP", tmap),
+                    (b"TRKS", trks),
+                ],
+            )
+        };
+        assert!(err(&full(three_five, tmap.clone(), vec![], b"WOZ2")).contains("3.5"));
+        let mut first = tmap.clone();
+        first[0] = 0;
+        assert!(
+            err(&full(info.clone(), first.clone(), vec![0; 4], b"WOZ2")).contains("TRKS entry")
+        );
+        let mut far = vec![0u8; 1280];
+        far[0..2].copy_from_slice(&60000u16.to_le_bytes());
+        far[4..8].copy_from_slice(&64u32.to_le_bytes());
+        assert!(err(&full(info.clone(), first.clone(), far, b"WOZ2")).contains("track runs past"));
+        assert!(err(&full(info.clone(), first, vec![0; 100], b"WOZ1")).contains("TRKS record"));
+    }
+
+    #[test]
+    fn a_woz_1_image_and_the_other_extensions_load() {
+        let mut tmap = vec![0xFFu8; 160];
+        tmap[0] = 0;
+        tmap[1] = 0; // the neighbouring quarter track shares the track
+        let mut trks = vec![0u8; 6656];
+        trks[0] = 0xD5;
+        trks[1] = 0xAA;
+        trks[6648..6650].copy_from_slice(&16u16.to_le_bytes());
+        let w = woz_with(
+            b"WOZ1",
+            &[(b"INFO", vec![0u8; 60]), (b"TMAP", tmap), (b"TRKS", trks)],
+        );
+        let d = parse_image(&w, "woz").unwrap();
+        assert_eq!(bytes_of(d.bits_at(0)), [0xD5, 0xAA]);
+        assert_eq!(d.bits_at(0).len(), d.bits_at(0).len());
+        // A .po file is read in ProDOS order, a .dsk in DOS order, and a wrong size is an error.
+        let sectors = vec![0u8; DISK_BYTES];
+        assert!(parse_image(&sectors, "po").is_ok());
+        assert!(parse_image(&sectors, "dsk").is_ok());
+        assert!(
+            parse_image(&sectors[..100], "po")
+                .unwrap_err()
+                .contains("100 bytes")
+        );
+        assert!(parse_image(&sectors[..100], "nib").is_err());
     }
 }

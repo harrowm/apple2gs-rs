@@ -22,7 +22,8 @@ raise=false
 
 report=$(mktemp)
 trap 'rm -f "$report"' EXIT
-cargo llvm-cov report --json --summary-only > "$report"
+# The window shell (src/bin) is egui code that needs a display; it is left out of the measure.
+cargo llvm-cov report --json --summary-only --ignore-filename-regex 'src/bin/' > "$report"
 
 python3 -I - "$report" "$floors" "$raise" <<'PY'
 import json, os, sys

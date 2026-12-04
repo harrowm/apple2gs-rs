@@ -117,4 +117,17 @@ mod tests {
         assert_eq!(gs.run_until(10_000, &BTreeSet::new()), Stop::Time);
         assert!(gs.hw.time - t >= 10_000);
     }
+
+    #[test]
+    fn the_machine_disassembles_with_its_own_register_widths() {
+        let gs = gs_with_program(&[0xA9, 0x12, 0xEA]);
+        let lines = gs.disassemble(0x200, 2);
+        assert_eq!(lines.len(), 2);
+        assert_eq!(
+            lines[0].bytes,
+            vec![0xA9, 0x12],
+            "emulation mode: 8-bit accumulator"
+        );
+        assert_eq!(lines[1].addr, 0x202);
+    }
 }

@@ -768,4 +768,65 @@ mod tests {
             Err(ImageError::Unsupported2Img(_))
         ));
     }
+
+    #[test]
+    fn prodos_unit_calls_and_unknown_commands() {
+        let mut sp = device(4);
+        let mut m = Ram(vec![0; 0x10000]);
+        // Status (0) reports the size in X and Y; format (3) is accepted; the rest are refused.
+        m.0[0x43] = 0x70;
+        let mut r = regs();
+        sp.prodos_call(&mut m, &mut r);
+        assert_eq!((r.x, r.y, r.carry), (4, 0, false));
+        m.0[0x43] = 0x80;
+        sp.prodos_call(&mut m, &mut r);
+        assert_eq!(r.a & 0xFF, err::NO_DEVICE as u16);
+        m.0[0x42] = 3;
+        sp.prodos_call(&mut m, &mut r);
+        assert!(!r.carry);
+        m.0[0x42] = 9;
+        sp.prodos_call(&mut m, &mut r);
+        assert_eq!(r.a & 0xFF, err::BAD_COMMAND as u16);
+    }
+
+    #[test]
+    fn writing_checks_write_protection_the_block_and_the_unit() {
+        let mut sp = SmartPort::default();
+        sp.insert(vec![0; 4 * 512], false, None);
+        let mut m = Ram(vec![0; 0x10000]);
+        assert_eq!(
+            sp.write_block(&mut m, 0, 1, 0x2000),
+            Err(err::WRITE_PROTECTED)
+        );
+        sp.units[0].writable = true;
+        assert_eq!(sp.write_block(&mut m, 0, 9, 0x2000), Err(err::BAD_BLOCK));
+        assert_eq!(sp.write_block(&mut m, 3, 0, 0x2000), Err(err::NO_DEVICE));
+        assert_eq!(sp.read_block(&mut m, 3, 0, 0x2000), Err(err::NO_DEVICE));
+    }
+
+    #[test]
+    fn smartport_status_codes_for_the_host_and_for_units() {
+        let sp = device(4);
+        let host = sp.status(0, 0, false, true).unwrap();
+        assert_eq!(host[0], 1, "one device");
+        assert_eq!(
+            sp.status(0, 0, false, false).unwrap()[0],
+            0,
+            "slot 5 lists none"
+        );
+        assert!(sp.status(0, 3, false, true).is_err(), "host has no DIB");
+        assert_eq!(
+            sp.status(1, 0, true, true).unwrap().len(),
+            5,
+            "general byte and a 4-byte size"
+        );
+        let dib = sp.status(1, 3, false, true).unwrap();
+        assert_eq!(
+            &dib[5..21],
+            b"APPLE2GS-R1     ",
+            "the unit number is in the name"
+        );
+        assert_eq!(sp.status(1, 7, false, true), Err(err::BAD_COMMAND));
+        assert_eq!(sp.status(5, 0, false, true), Err(err::BAD_UNIT));
+    }
 }

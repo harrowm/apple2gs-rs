@@ -530,6 +530,7 @@ fn text_char(code: u8) -> char {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::machine::clock;
 
     #[test]
     fn resizing_ram_clears_it_and_checks_the_size() {
@@ -539,5 +540,145 @@ mod tests {
         assert_eq!((hw.ram_kb(), hw.fast_ram[5]), (4096, 0));
         assert!(hw.resize_ram(100).is_err());
         assert!(hw.resize_ram(16384).is_err());
+    }
+
+    #[test]
+    fn bad_sizes_are_described() {
+        let Err(e) = Hw::new(vec![0; 1000], 1024) else {
+            panic!()
+        };
+        assert!(e.to_string().contains("1000"));
+        let Err(e) = Hw::new(vec![0; 0x20000], 100) else {
+            panic!()
+        };
+        assert!(e.to_string().contains("100 KB"));
+        assert!(Hw::new(vec![0; 0x20000], 1024).is_ok(), "ROM 01 is 128 KB");
+    }
+
+    fn hw() -> Hw {
+        let rom: Vec<u8> = (0..0x40000u32).map(|i| (i >> 8) as u8 ^ i as u8).collect();
+        Hw::new(rom, 1024).unwrap()
+    }
+
+    #[test]
+    fn banks_map_to_ram_rom_or_nothing() {
+        let mut h = hw();
+        // Fast RAM in the low banks, ROM at the top, open bus in between, slow RAM in E0/E1.
+        h.poke(0x01_1234, 0x42);
+        assert_eq!(h.peek(0x01_1234), 0x42);
+        assert_eq!(h.peek_ram(0x01_1234), 0x42);
+        assert_eq!(h.peek(0x80_0000), 0, "open bus");
+        h.poke(0x80_0000, 1);
+        assert_eq!(h.peek(0xFF_0000), h.rom[0x30000]);
+        h.poke(0xFF_0000, 5);
+        assert_eq!(h.peek(0xFF_0000), h.rom[0x30000], "ROM ignores writes");
+        h.poke(0xE1_2345, 0x99);
+        assert_eq!(h.peek(0xE1_2345), 0x99);
+        assert_eq!(h.peek_ram(0xE1_2345), 0x99);
+        assert_eq!(h.peek_ram(0xE0_2345), 0, "bank E0 is a different byte");
+        assert_eq!(h.peek_ram(0x7F_0000), 0, "beyond installed RAM");
+        // Slot window and I/O read as zero without side effects.
+        assert_eq!(h.peek(0xE0_C000), 0);
+    }
+
+    #[test]
+    fn the_language_card_and_zero_page_switches_select_ram_or_rom() {
+        let mut h = hw();
+        let rom_byte = h.peek(0x00_D123);
+        assert_eq!(rom_byte, h.rom[h.apple_rom_index(0xD123)]);
+        // Read and write RAM in the card, bank 1 then bank 2 above $E000 sharing.
+        h.io_read(0xC08B);
+        h.io_read(0xC08B);
+        h.poke(0x00_D123, 0xA1);
+        h.poke(0x00_E123, 0xB2);
+        assert_eq!(h.peek(0x00_D123), 0xA1);
+        assert_eq!(h.peek(0x00_E123), 0xB2);
+        h.io_read(0xC083);
+        h.io_read(0xC083);
+        h.poke(0x00_D123, 0xC3);
+        assert_eq!(h.peek(0x00_D123), 0xC3, "bank 2 is a different byte");
+        h.io_read(0xC08B);
+        assert_eq!(h.peek(0x00_D123), 0xA1);
+        // Write-protected RAM with ROM read: a write is lost, a read is ROM.
+        h.io_read(0xC082);
+        h.poke(0x00_D123, 0x11);
+        assert_eq!(h.peek(0x00_D123), rom_byte);
+        // Alternate zero page and stack.
+        h.io_write(0xC009, 0);
+        h.poke(0x00_0010, 0x77);
+        h.io_write(0xC008, 0);
+        assert_eq!(h.peek(0x00_0010), 0);
+    }
+
+    #[test]
+    fn auxiliary_memory_switches_and_page_two_shadowing() {
+        let mut h = hw();
+        h.io_write(0xC005, 0); // RAMWRT
+        h.poke(0x00_3000, 0x5A);
+        h.io_write(0xC004, 0);
+        assert_eq!(h.peek(0x00_3000), 0, "main is untouched");
+        h.io_write(0xC003, 0); // RAMRD
+        assert_eq!(h.peek(0x00_3000), 0x5A);
+        h.io_write(0xC002, 0);
+        // 80STORE with PAGE2 steers the display pages to aux.
+        h.io_write(0xC001, 0);
+        h.io_read(0xC055);
+        h.poke(0x00_0400, 0x31);
+        h.io_read(0xC054);
+        assert_eq!(h.peek(0x00_0400), 0);
+        h.io_write(0xC000, 0);
+    }
+
+    #[test]
+    fn the_slot_window_shows_internal_rom_or_the_card_and_c3_selects_the_c8_rom() {
+        let mut h = hw();
+        h.io_write(0xC007, 0); // INTCXROM on
+        assert_eq!(h.peek(0x00_C500), h.rom[h.apple_rom_index(0xC500)]);
+        h.io_write(0xC006, 0);
+        h.slot_reg = 0x20; // slot 5 is a card
+        assert_eq!(h.peek(0x00_C500), 0, "no card there");
+        h.cpu_read(0xC300);
+        assert!(h.sw.intc8rom, "touching $C3xx claims $C800");
+        h.cpu_read(0xCFFF);
+        assert!(!h.sw.intc8rom);
+        h.io_write(0xC00B, 0); // SLOTC3ROM
+        h.cpu_read(0xC300);
+        assert!(!h.sw.intc8rom);
+        h.cpu_write(0xC800, 1);
+        h.smartport.insert(vec![0; 512], false, None);
+        h.slot_reg = 0x80;
+        assert_ne!(h.peek(0x00_C7F0), 0xFF);
+    }
+
+    #[test]
+    fn io_and_open_bus_accesses_can_be_traced() {
+        let mut h = hw();
+        h.io_trace = Some(Vec::new());
+        h.open_trace = Some(Vec::new());
+        h.cpu_read(0xC030);
+        h.cpu_write(0xC030, 0);
+        h.cpu_read(0x80_0000);
+        h.cpu_write(0x80_0000, 7);
+        assert_eq!(h.io_trace.as_ref().unwrap().len(), 2);
+        assert_eq!(h.open_trace.as_ref().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn writes_to_the_shr_screen_catch_the_raster_up_and_the_text_page_reads_back() {
+        let mut h = hw();
+        h.io_write(0xC029, 0xC1); // SHR on, linear
+        h.time = clock::TICKS_PER_LINE * 40;
+        h.cpu_write(0xE1_2000, 0x11);
+        assert_eq!(h.peek(0xE1_2000), 0x11);
+        for (i, ch) in b"HELLO".iter().enumerate() {
+            h.slow_ram[0x400 + i] = ch | 0x80;
+        }
+        h.slow_ram[0x405] = 0x01; // control character shown as a letter
+        h.slow_ram[0x406] = 0xFF;
+        let page = h.text_page1();
+        assert_eq!(page.len(), 24);
+        assert!(page[0].starts_with("HELLO"));
+        assert_eq!(page[0].chars().nth(5), Some('A'));
+        assert_eq!(page[0].chars().nth(6), Some('?'));
     }
 }

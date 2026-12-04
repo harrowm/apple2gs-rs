@@ -185,3 +185,9 @@ pixels are violet/green or blue/orange by column and high bit, runs are white, d
 one-dot delay; double hi-res lags hi-res by one dot. Subcarrier phase was matched to the IIGS colour table's hues
 (about 25 degrees rms) and the double hi-res delay to a recording of Prince of Persia on an Apple II. Off gives the
 plain RGB colours. Lo-res and text are unchanged.
+
+D30: Coverage is measured on the library, not the window shell. `src/bin/apple2gs.rs` is egui code (menus, window,
+audio device, key mapping) that needs a display and a sound card to run, so the tests do not reach it and
+`scripts/check_coverage.sh` ignores it (`--ignore-filename-regex 'src/bin/'`). Everything that models hardware, plus the
+settings file, is measured without a ROM, as CI does: 98.4% of lines, with a floor per module in `coverage-floors.txt`.
+Counting the shell too would read about 85%.
