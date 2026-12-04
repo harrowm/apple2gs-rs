@@ -54,6 +54,8 @@ impl Switches {
         Switches {
             text: true,
             lc_bank2: true,
+            // AN3 starts set, so double high-res is off until a program clears it. *(verify)*
+            an: [false, false, false, true],
             ..Switches::default()
         }
     }

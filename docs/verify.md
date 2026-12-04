@@ -43,3 +43,7 @@ first byte as X, which is what `adb.rs` follows.
 - Disk II: the order of the 86 low-bit values in the data field is confirmed only by the ROM decoding sector 0.
 - Disk II: head stepping model (one half-track per phase step, neighbour magnet wins) and the 4 us bit cell with no
   separate rpm; timing-critical copy protection may need the real rotation speed. No motor spin-up delay.
+
+- Hi-res with AN3 cleared and 80COL off: we drop the high-bit shift (orange/blue become violet/green), as reported for
+  the //e and wanted by Prince of Persia's potion effect. Needs a real IIGS recording of that effect to confirm.
+- AN3 is set after reset (double hi-res off until a program clears it).

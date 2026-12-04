@@ -166,3 +166,10 @@ stepper moving the head in half-tracks, the disk spinning continuously so the bi
 time, 4 us bit cells) and `gcr525.rs` (6-and-2 track encoder; `.dsk`/`.do`, `.po`, `.nib`, `.woz` v1/v2 readers).
 `--floppy` and the Disk menu pick the drive kind from the image. Read-only for now. The ROM's slot-6 firmware is
 the oracle: `tests/disk525_boot.rs` boots synthetic DOS- and ProDOS-order images and the ROM loads the exact sector.
+
+D27: Apple II display modes are drawn per scan line like Super Hi-Res: each of the 192 lines is rendered from the switches
+and memory as they are when the beam reaches the line (about one instruction's accuracy), and the finished frame is shown.
+Mixed mode, page flips and mode changes part-way down the screen therefore appear where the real machine shows them.
+Prince of Persia clears AN3 (`$C05E`) with 80COL off to make the screen change colour (slow-fall potion): in single
+hi-res this now ignores the high bit's half-dot delay, so orange and blue become violet and green. AN3 starts set at
+reset. This is the //e behaviour reported by others; the IIGS's own is unverified *(verify)*.

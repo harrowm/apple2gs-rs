@@ -4,7 +4,7 @@
 |---|---|
 | ROM 03 boot to start screen | Works (integration test) |
 | ROM 01 | Memory map supported; not booted (no image available) |
-| Text, lo-res, hi-res, double modes, Super Hi-Res | Super Hi-Res is rendered per scanline (palette and pixel changes mid-frame show); the other modes per frame |
+| Text, lo-res, hi-res, double modes, Super Hi-Res | Rendered per scanline as the beam passes (SHR palette/pixel changes, Apple II mode and page changes mid-frame all show); hi-res is block colour, not NTSC artifacts |
 | Keyboard | ASCII only via ADB keyboard register |
 | Mouse | Relative ADB mouse via capture (click the screen, F9 releases); untested with real software beyond the Tour |
 | Joystick, paddles | Not implemented (axes read as timed out) |

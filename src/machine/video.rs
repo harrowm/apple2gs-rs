@@ -74,6 +74,12 @@ pub struct ShrRaster {
     building: Vec<u32>,
     shown: Vec<u32>,
     shown_valid: bool,
+    /// The Apple II modes, 560 pixels by 192 lines: the picture being drawn, the last complete one,
+    /// and the next absolute scan line to draw.
+    apple_building: Vec<u32>,
+    apple_shown: Vec<u32>,
+    apple_valid: bool,
+    apple_next: u64,
 }
 
 impl ShrRaster {
@@ -85,6 +91,10 @@ impl ShrRaster {
             building: vec![0; WIDTH * 200],
             shown: vec![0; WIDTH * 200],
             shown_valid: false,
+            apple_building: vec![0; 560 * 192],
+            apple_shown: vec![0; 560 * 192],
+            apple_valid: false,
+            apple_next: line,
         }
     }
 }
@@ -96,17 +106,15 @@ impl Hw {
         let shr = self.newvideo & 0x80 != 0;
         let mut r = match self.raster.take() {
             Some(r) => r,
-            None if shr => Box::new(ShrRaster::new(target)),
-            None => return,
+            None => Box::new(ShrRaster::new(target)),
         };
         if !shr {
-            // Not drawing: just keep up, and forget the old picture.
-            r.line = target;
-            r.x = 0;
-            r.shown_valid = false;
+            self.raster_apple(&mut r, now, target);
             self.raster = Some(r);
             return;
         }
+        r.apple_valid = false;
+        r.apple_next = r.line;
         // If the screen was off a long time, skip whole frames of lines.
         if target > r.line + 2 * LINES_PER_FRAME {
             r.line = target - LINES_PER_FRAME;
@@ -149,6 +157,47 @@ impl Hw {
             r.fill_last = 0;
         }
         self.raster = Some(r);
+    }
+
+    /// Draw the Apple II display lines the beam has reached by `now`, each from the switches and
+    /// memory as they are when the line begins. (Not drawing Super Hi-Res: forget that picture.)
+    fn raster_apple(&self, r: &mut ShrRaster, now: u64, target: u64) {
+        r.shown_valid = false;
+        r.x = 0;
+        // If the screen was off a long time, skip whole frames of lines.
+        if target > r.apple_next + 2 * LINES_PER_FRAME {
+            r.apple_next = target - LINES_PER_FRAME;
+        }
+        // A line is drawn once the beam reaches the start of its picture.
+        let ready = if now % TICKS_PER_LINE >= ACTIVE_START {
+            Some(target)
+        } else {
+            target.checked_sub(1)
+        };
+        let flash = (now / (super::clock::MASTER_HZ as u64 / 2)) % 2 == 0;
+        let mode = self.video_mode();
+        while ready.is_some_and(|last| r.apple_next <= last) {
+            let row = (r.apple_next % LINES_PER_FRAME).wrapping_sub(DISPLAY_START);
+            // The Apple II picture is 192 lines, centred in the 200-line display.
+            if (4..196).contains(&row) {
+                let line = (row - 4) as usize;
+                let line_mode = if self.sw.mixed && line >= 160 && mode != Mode::Text {
+                    Mode::Text
+                } else {
+                    mode
+                };
+                let mut px = [0u32; 560];
+                self.render_apple_line(line_mode, line, flash, &mut px);
+                r.apple_building[line * 560..(line + 1) * 560].copy_from_slice(&px);
+                if line == 191 {
+                    std::mem::swap(&mut r.apple_building, &mut r.apple_shown);
+                    r.apple_building.copy_from_slice(&r.apple_shown);
+                    r.apple_valid = true;
+                }
+            }
+            r.apple_next += 1;
+        }
+        r.line = target;
     }
 
     /// Canvas pixels `x0..x1` of Super Hi-Res line `line`, from memory as it is now. `last` carries
@@ -226,6 +275,17 @@ impl Hw {
                     for dy in 0..2 {
                         let y = line * 2 + dy;
                         pixels[y * WIDTH..(y + 1) * WIDTH].copy_from_slice(&row);
+                    }
+                }
+            }
+            _ if self.raster.as_ref().is_some_and(|r| r.apple_valid) => {
+                let r = self.raster.as_ref().unwrap();
+                for line in 0..192 {
+                    for dy in 0..2 {
+                        let y = APPLE_Y + line * 2 + dy;
+                        let start = y * WIDTH + APPLE_X;
+                        pixels[start..start + 560]
+                            .copy_from_slice(&r.apple_shown[line * 560..(line + 1) * 560]);
                     }
                 }
             }
@@ -361,9 +421,14 @@ impl Hw {
         let addr = self.hires_row_addr(y);
         let mut on = [false; 280];
         let mut shifted = [false; 40];
+        // With AN3 cleared but 80COL off (neither of double high-res's two conditions fully met) the
+        // video hardware ignores the half-dot delay that the high bit asks for: orange and blue
+        // become the violet and green of the other byte half. Prince of Persia switches AN3 to
+        // make the screen change colour. *(verify on a real IIGS: this is the //e behaviour)*
+        let ignore_shift = !self.sw.an[3] && !self.sw.col80;
         for col in 0..40 {
             let b = self.mega(false, addr + col);
-            shifted[col] = b & 0x80 != 0;
+            shifted[col] = b & 0x80 != 0 && !ignore_shift;
             for bit in 0..7 {
                 on[col * 7 + bit] = b >> bit & 1 != 0;
             }
@@ -566,6 +631,58 @@ mod tests {
             "lone pixel at odd column: green"
         );
         assert_eq!(at(&f, 6, 0), 0x000000, "pixel 3 is off");
+    }
+
+    /// Screen position of Apple II line `line` (0-191), pixel `x` (0-559).
+    fn apple_px(f: &Frame, x: usize, line: usize) -> u32 {
+        f.pixel(APPLE_X + x, APPLE_Y + line * 2)
+    }
+
+    #[test]
+    fn an3_cleared_with_80col_off_drops_the_high_bit_shift() {
+        let mut h = hw();
+        h.sw.text = false;
+        h.sw.hires = true;
+        h.slow_ram[0x2000] = 0x81; // pixel 0 alone, with the shift bit
+        h.sw.an[3] = true;
+        assert_eq!(
+            apple_px(&h.render_frame(false), 0, 0),
+            APPLE_COLORS[6],
+            "blue"
+        );
+        h.sw.an[3] = false;
+        assert_eq!(
+            apple_px(&h.render_frame(false), 0, 0),
+            APPLE_COLORS[3],
+            "violet"
+        );
+        h.sw.col80 = true; // now it is double high-res instead
+        assert_ne!(apple_px(&h.render_frame(false), 0, 0), APPLE_COLORS[6]);
+    }
+
+    #[test]
+    fn apple_ii_lines_are_drawn_in_the_mode_in_force_as_the_beam_reaches_them() {
+        let mut h = hw();
+        h.slow_ram[0x400..0x800].fill(0xA0); // blank text page
+        h.slow_ram[0x2880] = 0x7F; // hires line 10
+        h.slow_ram[0x3228] = 0x7F; // hires line 100
+        let base = 3 * LINES_PER_FRAME;
+        let at_line = |abs: u64| abs * TICKS_PER_LINE + ACTIVE_START + 1;
+        h.raster_to(at_line(base));
+        for abs in base..=base + DISPLAY_START + 196 {
+            if abs == base + DISPLAY_START + 4 + 96 {
+                h.sw.text = false;
+                h.sw.hires = true; // switch to hires half way down the picture
+            }
+            h.raster_to(at_line(abs));
+        }
+        let f = h.render_frame(false);
+        assert_eq!(
+            apple_px(&f, 0, 10),
+            0x000000,
+            "line 10 was text, not the hires bits"
+        );
+        assert_eq!(apple_px(&f, 3, 100), 0xFFFFFF, "line 100 was hires");
     }
 
     /// Super Hi-Res test machine: SHR on, palette 0 colour n = grey of level n.
