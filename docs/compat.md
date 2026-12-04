@@ -117,13 +117,12 @@ failed.
 ## Apple IIgs Dealer Diagnostics v3.0 (3.5" disk)
 
 Run headless by typing keys at its menus. Passing (no failure screen): ROM Test, System Speed/Interrupts, MMU/IOU,
-Serial Crystal, Clock RAM (needed three RTC fixes: the chip stays selected between bytes, commands ignore their low two
+Serial Crystal, Sound Circuitry (the ROM's interrupt test needs a `$E0` read to flush events held for a disabled interrupt), Clock RAM (needed three RTC fixes: the chip stays selected between bytes, commands ignore their low two
 bits, and the seconds counter runs). Failing or incomplete:
 
 - Main Logic Board RAM Test: runs about 220 s, then an interrupt arrives after the test has wiped the `$E1` vector
   page and the machine jumps to 0. Which interrupt is not yet found.
 - Serial Internal Test: fails (the SCC has no internal loopback).
-- Sound Circuitry Test: runs to the end and reports a failure; the check that fails is not yet found.
 - Disk Port Test needs a ProDOS-formatted disk and a keypress; Video, Keyboard/Mouse and Memory Expansion tests not yet run.
 
 The window used to leave the any-key-down flag set forever and let a second key in one frame overwrite the first; both fixed.

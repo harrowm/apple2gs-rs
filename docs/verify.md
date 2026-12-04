@@ -52,3 +52,4 @@ first byte as X, which is what `adb.rs` follows.
 
 - NTSC colour: subcarrier phase, saturation and the one-dot double hi-res delay are matched by eye to the PoP longplay (phase 0.4, saturation 0.9; blue still reads lighter and the red bands more magenta than the recording), not
   derived from the IIGS or //e video circuits. Compare more screens, and check how a real IIGS RGB monitor differs.
+- DOC `$E0` read discards an event held for an oscillator whose interrupt is disabled (the ROM's sound test flushes with 35 reads); inferred from that test, not documented (`doc5503.rs::read_interrupt`).

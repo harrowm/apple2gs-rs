@@ -234,7 +234,14 @@ impl Doc {
                 self.last_interrupt = n;
                 0x41 | n << 1
             }
-            None => 0xC1 | self.last_interrupt << 1,
+            None => {
+                // Nothing enabled is pending. A held event of an oscillator whose interrupt is
+                // disabled is discarded by the read: the ROM's sound test flushes the chip with
+                // 35 reads of $E0 and must not see those events again once it enables the
+                // interrupt. *(verify)*
+                self.pending.pop_front();
+                0xC1 | self.last_interrupt << 1
+            }
         }
     }
 
@@ -581,5 +588,15 @@ mod tests {
             0xC1,
             "still oscillator 0, IRQ line now high"
         );
+    }
+
+    #[test]
+    fn reading_the_interrupt_register_flushes_events_held_for_a_disabled_interrupt() {
+        let (mut doc, ram) = doc_with_table(&[0x90, 0x00], 0b0000_0010); // IE clear, one-shot
+        scans(&mut doc, &ram, 4);
+        let _ = doc.read(0xE0);
+        let control = doc.read(0xA0);
+        doc.write(0xA0, control | CTL_IE);
+        assert!(!doc.irq(), "the held event was flushed by the read");
     }
 }
