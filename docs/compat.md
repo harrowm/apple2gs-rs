@@ -55,10 +55,14 @@ What the disk does, found by tracing it headless (no other emulator's source con
   disk phase, runs oscillator 0 as a **53 Hz timer** (free-run, interrupt enabled, frequency `$00FA`, 30 oscillators
   enabled: 894,886 slots/s / 32 / (2^17/250) = 53.3 Hz, and the demo's measured 107 interrupts in 2 s agrees), and
   its handler acknowledges each interrupt through `$E0` (reads `$41`) and reads oscillator 31's control. That
-  matches the datasheet model (unit test added). **No music has played yet**, up to 3 minutes in, with or without a
-  key press: after the first seconds only that timer runs and one one-shot voice is parked. Whether the music
-  starts later in the demo or something we do not emulate is stopping the music player is open.
-- Still to do: find out why the music player never programs a voice; cycle-exact timing.
+  matches the datasheet model (unit test added).
+- **The music needed one DOC fix.** The ROM's interrupt handler reads `$E0` (getting `$41`) and then calls the
+  demo's handler, which reads `$E0` *again*, ignores bit 7 and takes the oscillator number from bits 5:1. Our
+  register returned `$FF` the second time (nothing pending), so the demo took it for oscillator 31 and never ran
+  its music tick. The register now keeps the last oscillator number after the interrupt is cleared (bit 7 reads 1:
+  IRQ line high). With that the player programs swap-mode voice pairs and the audio is present all the way
+  through (steady level checked over 20 s). *(verify against hardware)*
+- Still to do: listen to it (is the tempo/pitch right?), cycle-exact timing.
 
 ### How the 3.5" drive was verified
 No sector was written from memory: the ROM's own driver is the oracle. It rejected our first tracks until (1) the

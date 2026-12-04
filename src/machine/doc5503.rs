@@ -110,6 +110,10 @@ pub struct Doc {
     /// Oscillators that completed a table, oldest first. Their interrupts reach the IRQ line only
     /// while their IE bit is set.
     pending: VecDeque<u8>,
+    /// The oscillator number the interrupt register last reported. It stays in bits 5:1 after the
+    /// interrupt is read and cleared (bit 7 then reads 1: the IRQ line is high), so a second reader
+    /// still sees which oscillator it was. Starts at 31, so an idle register reads `$FF`.
+    last_interrupt: u8,
     /// Emulated time of the next scan.
     next_scan: u64,
     /// Emulated time of the next output sample, and the gap between output samples.
@@ -144,6 +148,7 @@ impl Doc {
             enable: 2,
             adc: 0x80,
             pending: VecDeque::new(),
+            last_interrupt: 31,
             next_scan: 0,
             next_out: 0,
             out_period: (14_318_182.0 / f64::from(output_hz)).round() as u64,
@@ -213,7 +218,9 @@ impl Doc {
         }
     }
 
-    /// `$E0`: which oscillator interrupted. Reading clears that interrupt.
+    /// `$E0`: which oscillator interrupted. Reading clears that interrupt but the number stays
+    /// (the demo "Modulae" depends on it: its handler runs after the ROM's has already read the register
+    /// and takes the oscillator number from a second read, ignoring bit 7). *(verify)*
     fn read_interrupt(&mut self) -> u8 {
         let pos = self
             .pending
@@ -222,9 +229,10 @@ impl Doc {
         match pos {
             Some(i) => {
                 let n = self.pending.remove(i).unwrap();
+                self.last_interrupt = n;
                 0x41 | n << 1
             }
-            None => 0xFF,
+            None => 0xC1 | self.last_interrupt << 1,
         }
     }
 
@@ -431,7 +439,11 @@ mod tests {
         assert!(doc.irq());
         assert_eq!(doc.read(0xE0), 0x41, "oscillator 0, valid interrupt");
         assert!(!doc.irq());
-        assert_eq!(doc.read(0xE0), 0xFF, "nothing pending");
+        assert_eq!(
+            doc.read(0xE0),
+            0xC1,
+            "nothing pending: line high, number kept"
+        );
     }
 
     #[test]
@@ -539,6 +551,22 @@ mod tests {
         assert!(
             (52..=54).contains(&interrupts),
             "{interrupts} interrupts in a second"
+        );
+    }
+
+    #[test]
+    fn the_interrupt_register_keeps_the_oscillator_number_after_it_is_read() {
+        let table = vec![0x81u8; 256];
+        let (mut doc, ram) = doc_with_table(&table, 0b0000_1000);
+        assert_eq!(doc.read(0xE0), 0xFF, "nothing yet");
+        scans(&mut doc, &ram, 300);
+        assert!(doc.irq());
+        assert_eq!(doc.read(0xE0), 0x41, "oscillator 0, IRQ line low");
+        assert!(!doc.irq(), "reading clears the request");
+        assert_eq!(
+            doc.read(0xE0),
+            0xC1,
+            "still oscillator 0, IRQ line now high"
         );
     }
 }

@@ -10,7 +10,11 @@ fn main() {
     let len: f64 = a.next().unwrap().parse().unwrap();
     let out = a.next().unwrap();
     let mut gs = Gs::new(rom, 1024).unwrap();
-    gs.insert_disk(std::path::Path::new(&disk), false).unwrap();
+    if std::env::var("DRIVE35").is_ok() {
+        gs.insert_disk35(std::path::Path::new(&disk)).unwrap();
+    } else {
+        gs.insert_disk(std::path::Path::new(&disk), false).unwrap();
+    }
     let t0 = std::time::Instant::now();
     gs.run_ticks((start * clock::MASTER_HZ) as u64);
     gs.take_audio();
