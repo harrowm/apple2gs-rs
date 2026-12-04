@@ -1,0 +1,515 @@
+//! The Ensoniq 5503 DOC: 32 wavetable oscillators.
+//!
+//! Source: the Ensoniq 5503 datasheet (register map p.16, modes p.8-9, address calculation p.12-14,
+//! interrupt and enable registers p.15) and the Apple IIGS Hardware Reference ch.5.
+//!
+//! Each oscillator has a 24-bit phase accumulator that grows by a 16-bit frequency every time the chip
+//! scans it. Some accumulator bits (chosen by the *resolution*) form the offset into a wavetable (whose
+//! *size* is 256 bytes to 32 KB); the table's base comes from an 8-bit *pointer*. The byte there is the
+//! sample: unsigned, `$80` the centre, and `$00` is a stop marker.
+//!
+//! The chip scans `N` enabled oscillators plus two refresh slots; one slot is 16 ticks of the 14M clock
+//! (894.886 kHz), so with all 32 oscillators on, each is updated 26.3 kHz.
+//!
+//! Details the datasheet leaves open (what a sync-mode pair does exactly; whether free-run reports each
+//! wrap as an interrupt) follow common practice and are listed in `docs/verify.md`.
+
+use std::collections::VecDeque;
+
+/// Output samples kept before the oldest are dropped (about 40 s at 48 kHz).
+const MAX_QUEUED: usize = 1 << 21;
+
+/// Ticks of the 14M clock per DOC time slot.
+pub const SLOT_TICKS: u64 = 16;
+
+/// Control register bits.
+const CTL_HALT: u8 = 0x01;
+const CTL_MODE_SHIFT: u8 = 1;
+const CTL_IE: u8 = 0x08;
+
+/// Oscillator modes (control bits 2:1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    FreeRun,
+    OneShot,
+    /// Sync (even oscillator) / amplitude modulation (odd oscillator).
+    SyncAm,
+    Swap,
+}
+
+#[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
+struct Osc {
+    freq_lo: u8,
+    freq_hi: u8,
+    volume: u8,
+    /// The sample read last (the data register).
+    data: u8,
+    pointer: u8,
+    control: u8,
+    /// Bank select (bit 6), table size (bits 5:3), resolution (bits 2:0).
+    size_res: u8,
+    acc: u32,
+    /// The oscillator's contribution to the mix at the last scan.
+    out: i32,
+}
+
+impl Osc {
+    fn halted(&self) -> bool {
+        self.control & CTL_HALT != 0
+    }
+
+    fn mode(&self) -> Mode {
+        match self.control >> CTL_MODE_SHIFT & 3 {
+            0 => Mode::FreeRun,
+            1 => Mode::OneShot,
+            2 => Mode::SyncAm,
+            _ => Mode::Swap,
+        }
+    }
+
+    fn frequency(&self) -> u32 {
+        u32::from(self.freq_hi) << 8 | u32::from(self.freq_lo)
+    }
+
+    /// log2 of the wavetable size.
+    fn table_bits(&self) -> u32 {
+        8 + u32::from(self.size_res >> 3 & 7)
+    }
+
+    fn resolution(&self) -> u32 {
+        u32::from(self.size_res & 7)
+    }
+
+    /// The address of the sample the accumulator currently points at.
+    ///
+    /// The offset into the table is the `table_bits` bits of the accumulator that end at bit
+    /// `16 + resolution`; the pointer register supplies the address bits above that, and the bank
+    /// bit is address line 16.
+    fn address(&self) -> u32 {
+        let width = self.table_bits();
+        let shift = 17 + self.resolution() - width;
+        let offset = (self.acc >> shift) & ((1 << width) - 1);
+        let base = (u32::from(self.pointer) << 8) & 0xFFFF & !((1 << width) - 1);
+        let bank = u32::from(self.size_res >> 6 & 1) << 16;
+        bank | base | offset
+    }
+
+    /// The accumulator's bit position at which the table wraps (one past the offset bits).
+    fn wrap_bit(&self) -> u32 {
+        17 + self.resolution()
+    }
+}
+
+/// The oscillator chip.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct Doc {
+    osc: [Osc; 32],
+    /// The oscillator enable register (`$E1`): twice the number of oscillators running.
+    enable: u8,
+    adc: u8,
+    /// Oscillators that completed a table, oldest first. Their interrupts reach the IRQ line only
+    /// while their IE bit is set.
+    pending: VecDeque<u8>,
+    /// Emulated time of the next scan.
+    next_scan: u64,
+    /// Emulated time of the next output sample, and the gap between output samples.
+    next_out: u64,
+    out_period: u64,
+    /// Output samples (mono, -1.0..1.0) waiting to be taken.
+    samples: Vec<f32>,
+    /// Box-filter state: the mix is constant between events, so the output sample is its average
+    /// over the last output period (`area` / period), which removes most of the aliasing a plain
+    /// sample-and-hold would give. `seg_start` is when `area` was last brought up to date.
+    seg_start: u64,
+    area: f64,
+    /// Master volume 0-15, from the sound GLU.
+    pub master: u8,
+    /// The speaker's contribution to the mix (set by the sound GLU).
+    pub speaker: f32,
+}
+
+impl Default for Doc {
+    fn default() -> Self {
+        Doc::new(48_000)
+    }
+}
+
+impl Doc {
+    pub fn new(output_hz: u32) -> Doc {
+        Doc {
+            osc: [Osc {
+                control: CTL_HALT,
+                ..Osc::default()
+            }; 32],
+            enable: 2,
+            adc: 0x80,
+            pending: VecDeque::new(),
+            next_scan: 0,
+            next_out: 0,
+            out_period: (14_318_182.0 / f64::from(output_hz)).round() as u64,
+            samples: Vec::new(),
+            seg_start: 0,
+            area: 0.0,
+            master: 15,
+            speaker: 0.0,
+        }
+    }
+
+    /// Each oscillator's last output (signed sample x volume), for debugging and UI meters.
+    pub fn outputs(&self) -> [i32; 32] {
+        std::array::from_fn(|n| self.osc[n].out)
+    }
+
+    /// The number of oscillators being scanned (1-32).
+    pub fn active(&self) -> usize {
+        ((self.enable >> 1) as usize).clamp(1, 32)
+    }
+
+    /// Ticks between scans: one slot per active oscillator plus two refresh slots.
+    pub fn scan_ticks(&self) -> u64 {
+        (self.active() as u64 + 2) * SLOT_TICKS
+    }
+
+    /// Read a DOC register. Bits the chip does not implement read as 1.
+    pub fn read(&mut self, reg: u8) -> u8 {
+        let n = (reg & 0x1F) as usize;
+        match reg {
+            0x00..=0x1F => self.osc[n].freq_lo,
+            0x20..=0x3F => self.osc[n].freq_hi,
+            0x40..=0x5F => self.osc[n].volume,
+            0x60..=0x7F => self.osc[n].data,
+            0x80..=0x9F => self.osc[n].pointer,
+            0xA0..=0xBF => self.osc[n].control,
+            0xC0..=0xDF => self.osc[n].size_res | 0x80,
+            0xE0 => self.read_interrupt(),
+            0xE1 => self.enable | 0xC1,
+            0xE2 => self.adc,
+            _ => 0xFF,
+        }
+    }
+
+    /// Write a DOC register.
+    pub fn write(&mut self, reg: u8, value: u8) {
+        let n = (reg & 0x1F) as usize;
+        match reg {
+            0x00..=0x1F => self.osc[n].freq_lo = value,
+            0x20..=0x3F => self.osc[n].freq_hi = value,
+            0x40..=0x5F => self.osc[n].volume = value,
+            0x60..=0x7F => {} // read-only
+            0x80..=0x9F => self.osc[n].pointer = value,
+            0xA0..=0xBF => self.write_control(n, value),
+            0xC0..=0xDF => self.osc[n].size_res = value & 0x7F,
+            0xE1 => self.enable = value & 0x3E,
+            _ => {}
+        }
+    }
+
+    fn write_control(&mut self, n: usize, value: u8) {
+        let o = &mut self.osc[n];
+        o.control = value;
+        // Halting with M1 set resets the accumulator.
+        if value & CTL_HALT != 0 && value >> CTL_MODE_SHIFT & 1 != 0 {
+            o.acc = 0;
+        }
+    }
+
+    /// `$E0`: which oscillator interrupted. Reading clears that interrupt.
+    fn read_interrupt(&mut self) -> u8 {
+        let pos = self
+            .pending
+            .iter()
+            .position(|&n| self.osc[n as usize].control & CTL_IE != 0);
+        match pos {
+            Some(i) => {
+                let n = self.pending.remove(i).unwrap();
+                0x41 | n << 1
+            }
+            None => 0xFF,
+        }
+    }
+
+    /// Is the IRQ pin low (an enabled oscillator has completed a table)?
+    pub fn irq(&self) -> bool {
+        self.pending
+            .iter()
+            .any(|&n| self.osc[n as usize].control & CTL_IE != 0)
+    }
+
+    /// Run the chip up to emulated time `now` against `ram` (the 64 KB sound RAM), appending output
+    /// samples at the output rate.
+    pub fn advance(&mut self, now: u64, ram: &[u8]) {
+        loop {
+            if self.next_out <= self.next_scan && self.next_out <= now {
+                self.settle(self.next_out);
+                self.samples
+                    .push((self.area / self.out_period as f64) as f32);
+                self.area = 0.0;
+                if self.samples.len() > MAX_QUEUED {
+                    // Nobody is listening: keep only the most recent second.
+                    self.samples.drain(..MAX_QUEUED / 2);
+                }
+                self.next_out += self.out_period;
+            } else if self.next_scan <= now {
+                self.settle(self.next_scan);
+                self.scan(ram);
+                self.next_scan += self.scan_ticks();
+            } else {
+                break;
+            }
+        }
+    }
+
+    /// Bring the output integral up to date at emulated time `t`. Call before anything that changes
+    /// the mix (a scan, the speaker, the master volume).
+    pub fn settle(&mut self, t: u64) {
+        if t > self.seg_start {
+            self.area += f64::from(self.mix()) * (t - self.seg_start) as f64;
+            self.seg_start = t;
+        }
+    }
+
+    /// The current mono mix: the sum of every oscillator's last output, scaled to -1..1.
+    fn mix(&self) -> f32 {
+        let sum: i32 = self.osc.iter().take(self.active()).map(|o| o.out).sum();
+        let v = sum as f32 / (128.0 * 255.0 * 8.0) * f32::from(self.master) / 15.0;
+        (v + self.speaker).clamp(-1.0, 1.0)
+    }
+
+    /// Take the output samples produced so far.
+    pub fn take_samples(&mut self) -> Vec<f32> {
+        std::mem::take(&mut self.samples)
+    }
+
+    /// One scan: update every active oscillator once.
+    fn scan(&mut self, ram: &[u8]) {
+        for n in 0..self.active() {
+            self.step(n, ram);
+        }
+    }
+
+    fn step(&mut self, n: usize, ram: &[u8]) {
+        let o = self.osc[n];
+        if o.halted() {
+            self.osc[n].out = 0;
+            return;
+        }
+        let mode = o.mode();
+        let sum = o.acc + o.frequency();
+        // A carry into the bit just above the offset bits means the table has been traversed once.
+        let wrapped = (sum >> o.wrap_bit()) != (o.acc >> o.wrap_bit());
+        let acc = sum & 0xFF_FFFF;
+        self.osc[n].acc = acc;
+        let sample = ram[(self.osc[n].address() & 0xFFFF) as usize];
+        self.osc[n].data = sample;
+
+        if sample == 0 {
+            // A zero byte ends the sound whatever the mode.
+            self.halt(n, ram);
+            return;
+        }
+        let amplitude = match (mode, n % 2) {
+            (Mode::SyncAm, 1) => i32::from(self.osc[n - 1].data), // amplitude modulation by the even partner
+            _ => i32::from(self.osc[n].volume),
+        };
+        self.osc[n].out = (i32::from(sample) - 128) * amplitude;
+
+        if wrapped {
+            match mode {
+                Mode::FreeRun => self.interrupt(n),
+                Mode::OneShot | Mode::Swap => self.halt(n, ram),
+                Mode::SyncAm => {
+                    if n % 2 == 0 {
+                        // Sync: the even oscillator restarts its odd partner.
+                        self.osc[n].acc = 0;
+                        self.osc[n + 1].acc = 0;
+                    }
+                    self.interrupt(n);
+                }
+            }
+        }
+    }
+
+    /// Halt oscillator `n` (end of sound or table), raise its interrupt, and in swap mode start its partner.
+    fn halt(&mut self, n: usize, _ram: &[u8]) {
+        let mode = self.osc[n].mode();
+        self.osc[n].control |= CTL_HALT;
+        self.osc[n].out = 0;
+        if self.osc[n].control >> CTL_MODE_SHIFT & 1 != 0 {
+            self.osc[n].acc = 0;
+        }
+        if mode == Mode::Swap {
+            self.osc[n ^ 1].control &= !CTL_HALT;
+        }
+        self.interrupt(n);
+    }
+
+    fn interrupt(&mut self, n: usize) {
+        if !self.pending.contains(&(n as u8)) {
+            self.pending.push_back(n as u8);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A DOC running oscillator 0 over a table at the start of RAM, one table entry per scan.
+    fn doc_with_table(table: &[u8], control: u8) -> (Doc, Vec<u8>) {
+        let mut ram = vec![0u8; 65536];
+        ram[..table.len()].copy_from_slice(table);
+        let mut doc = Doc::new(48_000);
+        doc.write(0xC0, 0x00); // 256-byte table, resolution 0, bank 0
+        doc.write(0x80, 0x00); // pointer 0
+        // Resolution 0: offset = acc bits 9..16, so a step of 512 moves one table entry.
+        doc.write(0x00, 0x00);
+        doc.write(0x20, 0x02);
+        doc.write(0x40, 0xFF); // full volume
+        doc.write(0xA0, control);
+        (doc, ram)
+    }
+
+    fn scans(doc: &mut Doc, ram: &[u8], n: u64) {
+        let t = doc.next_scan;
+        doc.advance(t + doc.scan_ticks() * n - 1, ram);
+    }
+
+    #[test]
+    fn registers_read_back_and_unused_bits_read_as_one() {
+        let mut d = Doc::default();
+        d.write(0x05, 0x34);
+        d.write(0x25, 0x12);
+        d.write(0x45, 0x99);
+        assert_eq!(
+            (d.read(0x05), d.read(0x25), d.read(0x45)),
+            (0x34, 0x12, 0x99)
+        );
+        d.write(0xC3, 0xFF);
+        assert_eq!(d.read(0xC3), 0xFF, "bit 7 not used: reads 1");
+        d.write(0xC3, 0x00);
+        assert_eq!(d.read(0xC3), 0x80);
+        d.write(0xE1, 62);
+        assert_eq!(d.read(0xE1) & 0x3E, 62);
+        assert_eq!(d.active(), 31);
+    }
+
+    #[test]
+    fn address_uses_pointer_table_size_and_resolution() {
+        let mut o = Osc {
+            pointer: 0xAB,
+            size_res: 0b0000_1000,
+            ..Osc::default()
+        };
+        // 512-byte table: pointer bits P7..P1 supply A15..A9, offset is acc bits 8..16 at resolution 0.
+        o.acc = 0x1_2A00; // bits 16..9 = 0x95: 9-bit window ending at bit 16 -> acc>>8 & 0x1FF
+        assert_eq!(o.address(), (0xAB00 & !0x1FF) | ((o.acc >> 8) & 0x1FF));
+        // Resolution 7 moves the window up by 7 bits.
+        o.size_res = 0b0000_1111;
+        assert_eq!(o.address(), (0xAB00 & !0x1FF) | ((o.acc >> 15) & 0x1FF));
+        // The bank bit is address line 16.
+        o.size_res |= 0x40;
+        assert_ne!(o.address() & 0x1_0000, 0);
+        // A 32 KB table uses only P7.
+        o.size_res = 0b0011_1000;
+        o.acc = 0;
+        assert_eq!(o.address(), 0x8000, "pointer $AB has P7 set");
+        o.pointer = 0x7F;
+        assert_eq!(o.address(), 0x0000);
+    }
+
+    #[test]
+    fn one_shot_plays_the_table_once_then_halts_and_interrupts() {
+        let table: Vec<u8> = (0..16).map(|i| 0x80 + i).collect();
+        // One-shot (M1 set): halt cleared. A 256-byte table wraps after 256 entries: use zeros after the data instead.
+        let (mut doc, ram) = doc_with_table(&table, 0b0000_1010); // IE, M1 (one-shot)
+        scans(&mut doc, &ram, 5);
+        assert_eq!(doc.read(0x60), 0x80 + 5, "five scans read entries 1-5");
+        assert!(!doc.irq());
+        // The zero byte after the table stops it.
+        scans(&mut doc, &ram, 20);
+        assert_ne!(doc.read(0xA0) & CTL_HALT, 0, "halted at the zero byte");
+        assert!(doc.irq());
+        assert_eq!(doc.read(0xE0), 0x41, "oscillator 0, valid interrupt");
+        assert!(!doc.irq());
+        assert_eq!(doc.read(0xE0), 0xFF, "nothing pending");
+    }
+
+    #[test]
+    fn interrupts_wait_for_ie_and_oscillators_report_in_order() {
+        let (mut doc, ram) = doc_with_table(&[0x90, 0x00], 0b0000_0010); // IE clear, one-shot
+        scans(&mut doc, &ram, 4);
+        assert!(!doc.irq(), "IE is clear: nothing reaches the pin");
+        let control = doc.read(0xA0);
+        doc.write(0xA0, control | CTL_IE);
+        assert!(doc.irq(), "setting IE releases the held interrupt");
+        assert_eq!(doc.read(0xE0), 0x41);
+    }
+
+    #[test]
+    fn free_run_loops_and_a_zero_byte_halts() {
+        let mut table = vec![0x81u8; 256];
+        let (mut doc, ram) = doc_with_table(&table, 0b0000_0000);
+        scans(&mut doc, &ram, 600);
+        assert_eq!(doc.read(0xA0) & CTL_HALT, 0, "still running after wrapping");
+        table[100] = 0;
+        let (mut doc, ram) = doc_with_table(&table, 0b0000_0000);
+        scans(&mut doc, &ram, 300);
+        assert_ne!(doc.read(0xA0) & CTL_HALT, 0);
+    }
+
+    #[test]
+    fn swap_mode_hands_over_to_the_partner() {
+        let mut ram = vec![0u8; 65536];
+        ram[0] = 0x90;
+        ram[1] = 0x90;
+        ram[2] = 0; // the first oscillator stops on its second scan
+        ram[0x100] = 0x70;
+        ram[0x101] = 0x70;
+        ram[0x102] = 0;
+        let mut doc = Doc::default();
+        for n in 0..2u8 {
+            doc.write(0x20 + n, 0x02);
+            doc.write(0x40 + n, 0xFF);
+            doc.write(0xC0 + n, 0x00);
+        }
+        doc.write(0x80, 0x00);
+        doc.write(0x81, 0x01); // partner reads from $0100
+        doc.write(0xA0, 0b0000_0110); // swap, running
+        doc.write(0xA1, 0b0000_0111); // swap, halted
+        let t = doc.next_scan;
+        doc.advance(t, &ram); // one scan
+        assert_eq!(doc.read(0xA0) & CTL_HALT, 0, "first still going");
+        doc.advance(t + doc.scan_ticks() * 6, &ram);
+        assert_ne!(doc.read(0xA0) & CTL_HALT, 0, "first finished");
+        assert_eq!(doc.read(0xA1) & CTL_HALT, 0, "partner started");
+    }
+
+    #[test]
+    fn output_sample_follows_the_waveform_and_volume() {
+        let (mut doc, mut ram) = doc_with_table(&[0xC0; 256], 0b0000_0000);
+        ram[..256].fill(0xC0);
+        doc.write(0xE1, 2);
+        doc.advance(2_000_000, &ram);
+        let s = doc.take_samples();
+        assert!(!s.is_empty());
+        let last = *s.last().unwrap();
+        let expect = (0xC0 as f32 - 128.0) * 255.0 / (128.0 * 255.0 * 8.0);
+        assert!((last - expect).abs() < 1e-3, "{last} vs {expect}");
+        doc.write(0x40, 0x00);
+        doc.advance(4_000_000, &ram);
+        assert_eq!(*doc.take_samples().last().unwrap(), 0.0);
+    }
+
+    #[test]
+    fn the_scan_rate_depends_on_the_enable_register() {
+        let mut d = Doc::default();
+        d.write(0xE1, 62);
+        assert_eq!(d.scan_ticks(), 33 * SLOT_TICKS, "31 active + 2 refresh");
+        d.write(0xE1, 2);
+        assert_eq!(d.scan_ticks(), 3 * SLOT_TICKS);
+        let mut d = Doc::default();
+        d.write(0xE1, 0x3E);
+        let hz = 14_318_182.0 / d.scan_ticks() as f64;
+        assert!((hz - 27_118.0).abs() < 100.0, "{hz}");
+    }
+}

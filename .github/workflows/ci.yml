@@ -1,0 +1,52 @@
+# Runs on every push and pull request: formatting, lints and the test suite, plus a check that the
+# library still builds without the window. Tests that need the ROM skip themselves here, because the
+# ROM is Apple's and is never in the repository; `cargo test` locally with roms/ROM3.bin runs them.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+defaults:
+  run:
+    shell: bash # so a failure inside a pipe fails the step
+
+jobs:
+  lint:
+    name: Format and lints
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Install system libraries (sound, window)
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libxkbcommon-dev libwayland-dev
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all --check
+      - run: cargo clippy --all-targets -- -D warnings
+
+  test:
+    name: Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install system libraries (sound, window)
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libxkbcommon-dev libwayland-dev
+      - uses: Swatinem/rust-cache@v2
+      - name: Run the tests
+        run: cargo test --no-fail-fast 2>&1 | tee test.log
+      - name: Summarise
+        if: always()
+        run: |
+          awk '/^test result/ { passed += $4; failed += $6 }
+               END { printf "### Tests\n\n**%d passed**, %d failed\n", passed, failed }' \
+            test.log >> "$GITHUB_STEP_SUMMARY"
+      - name: The library builds without the window
+        run: cargo build --no-default-features

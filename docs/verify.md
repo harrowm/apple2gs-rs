@@ -1,0 +1,29 @@
+# Facts to verify
+
+Things written from memory that the ROM or a document has not yet confirmed. Remove a line when
+it is checked (say where).
+
+Source for checks: `testdata/docs/hwref_hires.txt` (the Internet Archive hi-res Hardware Reference, clean text,
+extracted with `pdftotext -layout`). The older `hwref_Apple_IIgs_Hardware_Reference.txt` is garbled OCR; do not
+use it. The Hardware Reference does not cover `$C041`/`$C046`/`$C047` or the scan counters (Firmware Reference).
+Checked against hwref_hires so far: Sound Control register bits (`sound.rs`), mouse data byte format
+(bit 7 button-up, bit 6 sign) in `adb.rs`. The manual says Y is read first; the ROM's reader (FE:B1E1) takes the
+first byte as X, which is what `adb.rs` follows.
+
+- `$C019` polarity: Hardware Reference says bit 7 = 1 when NOT in vertical blank. Implemented so. (checked: doc)
+- VBL start line, VERTCNT/HORIZCNT bit layout (`io.rs`): from memory, not yet checked.
+- RTC command encoding (`rtc.rs`): from memory; the ROM accepts the resulting BRAM.
+- ADB micro command parameter counts (`adb.rs`): only SYNC (8 bytes) observed; the rest are from memory.
+- `$C041` INTEN / `$C046` INTFLAG bit meanings (`io.rs`): from memory; ROM tests only bit 7 so far.
+- Speed register bit 4 (shadow all banks) is stored but not acted on.
+- Double hi-res colour mapping and double lo-res aux-nibble rotation (`video.rs`): from memory.
+- Apple II hi-res colours use the simple parity model (no NTSC fringing) (`video.rs`).
+- VBL starts after 200 display lines (frame line 206); real timing for the Apple II modes may be 192.
+- Slot-7 status byte `$C7FE` and the SmartPort DIB device type/subtype (`smartport.rs`): from memory.
+- DOC: whether free-run wraps raise interrupts; exact sync/AM semantics; zero-byte halt in every mode; the value
+  `$E0` returns when no interrupt is pending (we return `$FF`) (`doc5503.rs`). Datasheet pages read: 1-18.
+- Sound GLU: which pointer-register write triggers the read-ahead fetch (we fetch on each data read) (`sound.rs`).
+- DOC output level vs real hardware (`doc5503.rs::mix`).
+- Vector pulls always read ROM, even with LC RAM mapped (D16): confirmed only by the Tour and System 6 Installer booting; no document found (`memory.rs::cpu_read_vector`).
+- Mouse: units of `Event::MouseMoved` on macOS (points vs device counts) and the counts-per-pixel the IIGS expects (`bin/apple2gs.rs`, mouse speed slider); INTFLAG `$C046` bit 7 (mouse button) is not modelled; ADB micro mouse-enable modes are not modelled.
+- DOC output level and mix divisor; whether the Tour's tune is rendered at the right pitches (ear-check needed).

@@ -1,0 +1,919 @@
+//! Windowed front end: `cargo run --release --features gui --bin apple2gs -- roms/ROM3.bin [disk.2mg|disk.po]`
+//!
+//! Runs the emulator in real time, shows the 640x400 frame, forwards typed keys, and plays audio.
+use apple2gs_rs::machine::debug::Stop;
+use apple2gs_rs::machine::{Gs, clock, video};
+use apple2gs_rs::settings::Settings;
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use eframe::egui;
+use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex};
+
+struct App {
+    gs: Gs,
+    texture: Option<egui::TextureHandle>,
+    audio: Arc<Mutex<Vec<f32>>>,
+    last: std::time::Instant,
+    debt: f64,
+    frames: u64,
+    _stream: Option<cpal::Stream>,
+    paused: bool,
+    /// Instructions to run on the next frame while paused (the Step menu item).
+    step_pending: u32,
+    speed: f64,
+    /// Run flat out: use the whole frame budget instead of pacing to real time.
+    max_speed: bool,
+    breakpoints: BTreeSet<u32>,
+    bp_text: String,
+    mem_text: String,
+    mem_addr: u32,
+    show_regs: bool,
+    show_dis: bool,
+    show_mem: bool,
+    show_bp: bool,
+    show_hw: bool,
+    status: String,
+    muted: bool,
+    volume: f32,
+    integer_scaling: bool,
+    fullscreen: bool,
+    quick_state: Option<Vec<u8>>,
+    about_open: bool,
+    mouse_captured: bool,
+    /// Host-pointer motion not yet turned into whole mouse counts.
+    mouse_rem: (f32, f32),
+    /// Mouse counts per host point of motion.
+    mouse_speed: f32,
+    /// The settings as last written to disk (see `save_settings_if_changed`).
+    saved_settings: Settings,
+    /// Where the emulated screen was drawn last frame, and its size in host points per canvas pixel.
+    screen_rect: Option<egui::Rect>,
+    display_scale: f32,
+    /// Height of the menu bar as last drawn, for sizing the window.
+    menu_height: f32,
+}
+
+/// Space around the screen, so it clears the window's rounded corners.
+const BORDER: f32 = 12.0;
+
+/// Menu bar height used for the first window, before the real one has been measured.
+const MENU_HEIGHT_GUESS: f32 = 34.0;
+
+/// Window size that shows the 640x400 screen at `scale` with a menu bar `menu_height` tall. If the
+/// bar is under-counted, integer scaling rounds the picture down a whole step.
+fn window_size(scale: f32, menu_height: f32) -> [f32; 2] {
+    [
+        video::WIDTH as f32 * scale + 2.0 * BORDER,
+        video::HEIGHT as f32 * scale + menu_height + 2.0 * BORDER,
+    ]
+}
+
+fn parse_hex(s: &str) -> Option<u32> {
+    u32::from_str_radix(
+        s.trim().trim_start_matches('$').trim_start_matches("0x"),
+        16,
+    )
+    .ok()
+}
+
+impl App {
+    /// The settings as they are now.
+    fn settings(&self) -> Settings {
+        Settings {
+            ram_kb: self.gs.hw.ram_kb(),
+            speed: self.speed,
+            max_speed: self.max_speed,
+            volume: self.volume,
+            muted: self.muted,
+            integer_scaling: self.integer_scaling,
+            mouse_speed: self.mouse_speed,
+        }
+    }
+
+    /// Write the settings out when they have changed.
+    fn save_settings_if_changed(&mut self) {
+        let now = self.settings();
+        if now != self.saved_settings {
+            if let Err(message) = now.save() {
+                self.status = format!("Cannot save the settings: {message}");
+            }
+            self.saved_settings = now; // even on failure, so it does not retry every frame
+        }
+    }
+
+    /// Capture the mouse: hide the host pointer, lock it in place and feed its motion to the
+    /// emulated ADB mouse. The ADB mouse reports *relative* motion and the IIGS draws its own
+    /// pointer, so (like other emulators) there is no way to map absolute positions: the host
+    /// pointer has to be taken over while you use the emulated one.
+    fn set_mouse_capture(&mut self, ctx: &egui::Context, on: bool) {
+        if on == self.mouse_captured {
+            return;
+        }
+        self.mouse_captured = on;
+        self.mouse_rem = (0.0, 0.0);
+        let grab = match (on, cfg!(target_os = "macos")) {
+            (false, _) => egui::viewport::CursorGrab::None,
+            (true, true) => egui::viewport::CursorGrab::Locked,
+            (true, false) => egui::viewport::CursorGrab::Confined,
+        };
+        ctx.send_viewport_cmd(egui::ViewportCommand::CursorGrab(grab));
+        ctx.send_viewport_cmd(egui::ViewportCommand::CursorVisible(!on));
+        if !on {
+            self.gs.hw.adb.mouse_button(false);
+        }
+        self.status = if on {
+            "Mouse captured - F9 releases it".to_string()
+        } else {
+            "Mouse released".to_string()
+        };
+    }
+
+    // ---- Save states ----------------------------------------------------------------------
+
+    fn quick_save(&mut self) {
+        self.status = match self.gs.save_state() {
+            Ok(state) => {
+                self.quick_state = Some(state);
+                "Quick-saved (F7 to restore)".to_string()
+            }
+            Err(e) => format!("Cannot save state: {e}"),
+        };
+    }
+
+    fn quick_load(&mut self) {
+        let Some(state) = self.quick_state.clone() else {
+            self.status = "Nothing quick-saved yet (F6 saves)".to_string();
+            return;
+        };
+        self.restore(&state, "Quick-saved state restored");
+    }
+
+    fn restore(&mut self, state: &[u8], ok: &str) {
+        self.status = match self.gs.load_state(state) {
+            Ok(()) => {
+                self.audio.lock().unwrap().clear();
+                self.debt = 0.0;
+                ok.to_string()
+            }
+            Err(e) => format!("Cannot load state: {e}"),
+        };
+    }
+
+    fn save_state_file(&mut self) {
+        let picked = rfd::FileDialog::new()
+            .set_title("Save state")
+            .add_filter("Apple IIGS saved states", &["a2gsstate"])
+            .set_file_name("apple2gs.a2gsstate")
+            .save_file();
+        let Some(path) = picked else { return };
+        self.status = match self
+            .gs
+            .save_state()
+            .and_then(|state| std::fs::write(&path, state).map_err(|e| e.to_string()))
+        {
+            Ok(()) => format!("Saved state to {}", path.display()),
+            Err(e) => format!("Cannot save state: {e}"),
+        };
+    }
+
+    fn load_state_file(&mut self) {
+        let picked = rfd::FileDialog::new()
+            .set_title("Load state")
+            .add_filter("Apple IIGS saved states", &["a2gsstate"])
+            .pick_file();
+        let Some(path) = picked else { return };
+        match std::fs::read(&path) {
+            Ok(state) => self.restore(&state, &format!("Restored {}", path.display())),
+            Err(e) => self.status = format!("Cannot read {}: {e}", path.display()),
+        }
+    }
+
+    fn about_window(&mut self, ctx: &egui::Context) {
+        if !self.about_open {
+            return;
+        }
+        let mut close = false;
+        ctx.show_viewport_immediate(
+            egui::ViewportId::from_hash_of("about"),
+            egui::ViewportBuilder::default()
+                .with_title("About apple2gs-rs")
+                .with_inner_size([520.0, 480.0]),
+            |ui, _class| {
+                close = ui.input(|i| i.viewport().close_requested());
+                egui::CentralPanel::default().show(ui, |ui| {
+                    egui::ScrollArea::vertical().show(ui, about_contents);
+                });
+            },
+        );
+        self.about_open &= !close;
+    }
+
+    fn menus(&mut self, root: &mut egui::Ui) {
+        let bar = egui::Panel::top("menu").show(root, |ui| {
+            egui::MenuBar::new().ui(ui, |ui| {
+                ui.menu_button("File", |ui| {
+                    if ui.button("Save state...").clicked() {
+                        self.save_state_file();
+                        ui.close();
+                    }
+                    if ui.button("Load state...").clicked() {
+                        self.load_state_file();
+                        ui.close();
+                    }
+                    if ui.button("Quick save (F6)").clicked() {
+                        self.quick_save();
+                        ui.close();
+                    }
+                    if ui
+                        .add_enabled(
+                            self.quick_state.is_some(),
+                            egui::Button::new("Quick load (F7)"),
+                        )
+                        .clicked()
+                    {
+                        self.quick_load();
+                        ui.close();
+                    }
+                    ui.separator();
+                    if ui.button("Quit").clicked() {
+                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                });
+                ui.menu_button("Run", |ui| {
+                    if ui.button("Reset (F12)").clicked() {
+                        self.gs.reset();
+                        self.paused = false;
+                        ui.close();
+                    }
+                    let label = if self.paused { "Resume" } else { "Pause" };
+                    if ui.button(label).clicked() {
+                        self.paused = !self.paused;
+                        ui.close();
+                    }
+                    if ui
+                        .add_enabled(self.paused, egui::Button::new("Step instruction"))
+                        .clicked()
+                    {
+                        self.step_pending += 1;
+                    }
+                    ui.horizontal(|ui| {
+                        ui.add_enabled(
+                            !self.max_speed,
+                            egui::Slider::new(&mut self.speed, 0.1..=32.0)
+                                .logarithmic(true)
+                                .text("speed"),
+                        );
+                        if ui.button("1x").clicked() {
+                            self.speed = 1.0;
+                            self.max_speed = false;
+                        }
+                        ui.toggle_value(&mut self.max_speed, "Max");
+                    });
+                    ui.menu_button("Memory", |ui| {
+                        // 256 KB: ROM 00/01 base. 1 MB: ROM 03 base. Up to 4 MB more on a memory
+                        // card gives 5 MB; the architecture allows 8 MB of fast RAM.
+                        let current = self.gs.hw.ram_kb();
+                        for (label, kb) in [
+                            ("256 KB (ROM 01 stock)", 256),
+                            ("512 KB", 512),
+                            ("1 MB (ROM 03 stock)", 1024),
+                            ("2 MB", 2048),
+                            ("4 MB", 4096),
+                            ("5 MB (ROM 03 + 4 MB card)", 5120),
+                            ("8 MB (maximum)", 8192),
+                        ] {
+                            if ui.radio(current == kb, label).clicked() && current != kb {
+                                self.status = match self.gs.set_ram_kb(kb) {
+                                    Ok(()) => format!("RAM set to {kb} KB; restarted"),
+                                    Err(e) => format!("{e:?}"),
+                                };
+                                self.paused = false;
+                                ui.close();
+                            }
+                        }
+                        ui.label("Changing it restarts the machine (RAM is cleared).");
+                    });
+                });
+                ui.menu_button("Disk", |ui| {
+                    if ui.button("Insert disk images...").clicked() {
+                        // Several can be selected at once; each becomes the next unit, in the
+                        // order chosen. GS/OS only looks for devices at start-up, so Reset after.
+                        if let Some(paths) = rfd::FileDialog::new()
+                            .add_filter("Disk images", &["po", "2mg", "2img", "hdv"])
+                            .pick_files()
+                        {
+                            let mut messages = Vec::new();
+                            for path in &paths {
+                                match self.gs.insert_disk(path, true) {
+                                    Ok(()) => messages.push(format!("{}", path.display())),
+                                    Err(e) => messages.push(format!("{}: {e:?}", path.display())),
+                                }
+                            }
+                            self.status = format!(
+                                "Inserted {} image(s), now {} unit(s) (Reset to boot): {}",
+                                paths.len(),
+                                self.gs.hw.smartport.units.len(),
+                                messages.join(", ")
+                            );
+                        }
+                        ui.close();
+                    }
+                    if ui.button("New blank 32 MB volume...").clicked() {
+                        if let Some(path) =
+                            rfd::FileDialog::new().set_file_name("Blank.po").save_file()
+                        {
+                            let name = path
+                                .file_stem()
+                                .map_or(String::new(), |s| s.to_string_lossy().into());
+                            let mut image =
+                                apple2gs_rs::machine::smartport::blank_prodos_volume(&name, 65_535);
+                            // Make it bootable by borrowing the boot blocks of the disk in unit 1.
+                            if let Some(boot) = self.gs.hw.smartport.boot_blocks() {
+                                image[..1024].copy_from_slice(boot);
+                            }
+                            self.status = match std::fs::write(&path, &image)
+                                .map_err(|e| e.to_string())
+                                .and_then(|()| {
+                                    self.gs
+                                        .insert_disk(&path, true)
+                                        .map_err(|e| format!("{e:?}"))
+                                }) {
+                                Ok(()) => format!("Created and inserted {}", path.display()),
+                                Err(e) => format!("{}: {e}", path.display()),
+                            };
+                        }
+                        ui.close();
+                    }
+                });
+                ui.menu_button("Sound", |ui| {
+                    if self._stream.is_none() {
+                        ui.label("No audio device available");
+                    }
+                    ui.checkbox(&mut self.muted, "Mute");
+                    ui.add(egui::Slider::new(&mut self.volume, 0.0..=1.0).text("volume"));
+                    ui.label("Sound plays at normal speed or slower.");
+                });
+                ui.menu_button("Input", |ui| {
+                    let mut on = self.mouse_captured;
+                    if ui.checkbox(&mut on, "Capture mouse (F9)").changed() {
+                        let ctx = ui.ctx().clone();
+                        self.set_mouse_capture(&ctx, on);
+                    }
+                    ui.add(
+                        egui::Slider::new(&mut self.mouse_speed, 0.25..=4.0)
+                            .logarithmic(true)
+                            .text("mouse speed"),
+                    );
+                    ui.label("Click the screen to capture the mouse; F9 releases it.");
+                });
+                ui.menu_button("View", |ui| {
+                    for (label, scale) in [("Window size 1x", 1.0), ("Window size 2x", 2.0)] {
+                        if ui.button(label).clicked() {
+                            let [w, h] = window_size(scale, self.menu_height);
+                            ui.ctx().send_viewport_cmd(egui::ViewportCommand::InnerSize(
+                                egui::vec2(w, h),
+                            ));
+                            ui.close();
+                        }
+                    }
+                    ui.separator();
+                    ui.checkbox(&mut self.integer_scaling, "Integer scaling");
+                    let mut full = self.fullscreen;
+                    if ui.checkbox(&mut full, "Full screen (F11)").changed() {
+                        self.fullscreen = full;
+                        ui.ctx()
+                            .send_viewport_cmd(egui::ViewportCommand::Fullscreen(full));
+                    }
+                });
+                ui.menu_button("Debug", |ui| {
+                    ui.checkbox(&mut self.show_regs, "CPU and controls");
+                    ui.checkbox(&mut self.show_dis, "Disassembly");
+                    ui.checkbox(&mut self.show_mem, "Memory");
+                    ui.checkbox(&mut self.show_bp, "Breakpoints");
+                    ui.checkbox(&mut self.show_hw, "Chip registers");
+                });
+                ui.menu_button("Help", |ui| {
+                    if ui.button("About apple2gs-rs").clicked() {
+                        self.about_open = true;
+                        ui.close();
+                    }
+                });
+                ui.label(&self.status);
+            });
+        });
+        self.menu_height = bar.response.rect.height();
+    }
+
+    fn windows(&mut self, ctx: &egui::Context) {
+        let mut open = self.show_regs;
+        egui::Window::new("Registers").open(&mut open).show(ctx, |ui| {
+            let r = &self.gs.cpu.regs;
+            ui.monospace(format!(
+                "PC {:02X}:{:04X}  P {:02X} {}\nA {:04X}  X {:04X}  Y {:04X}\nS {:04X}  D {:04X}  DBR {:02X}  E {}",
+                r.pbr, r.pc, r.p, flags(r.p), r.a, r.x, r.y, r.s, r.d, r.dbr, r.e as u8
+            ));
+            ui.monospace(format!("time {} ticks, {:.3} s", self.gs.hw.time, self.gs.hw.time as f64 / clock::MASTER_HZ));
+        });
+        self.show_regs = open;
+
+        let mut open = self.show_dis;
+        egui::Window::new("Disassembly")
+            .open(&mut open)
+            .show(ctx, |ui| {
+                let pc = self.gs.cpu.regs.pc24();
+                for l in self.gs.disassemble(pc, 16) {
+                    let bytes: String = l.bytes.iter().map(|b| format!("{b:02X} ")).collect();
+                    let mark = if self.breakpoints.contains(&l.addr) {
+                        "*"
+                    } else {
+                        " "
+                    };
+                    let cur = if l.addr == pc { ">" } else { " " };
+                    ui.monospace(format!("{cur}{mark}{:06X}  {bytes:<12} {}", l.addr, l.text));
+                }
+            });
+        self.show_dis = open;
+
+        let mut open = self.show_mem;
+        egui::Window::new("Memory").open(&mut open).show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Address (hex)");
+                if ui.text_edit_singleline(&mut self.mem_text).lost_focus() {
+                    if let Some(a) = parse_hex(&self.mem_text) {
+                        self.mem_addr = a & 0xFF_FFF0;
+                    }
+                }
+            });
+            for row in 0..16u32 {
+                let a = self.mem_addr + row * 16;
+                let bytes: Vec<u8> = (0..16).map(|i| self.gs.hw.peek(a + i)).collect();
+                let hex: String = bytes.iter().map(|b| format!("{b:02X} ")).collect();
+                let asc: String = bytes
+                    .iter()
+                    .map(|&b| {
+                        if (0x20..0x7F).contains(&b) {
+                            b as char
+                        } else {
+                            '.'
+                        }
+                    })
+                    .collect();
+                ui.monospace(format!("{a:06X}  {hex} {asc}"));
+            }
+        });
+        self.show_mem = open;
+
+        let mut open = self.show_bp;
+        egui::Window::new("Breakpoints")
+            .open(&mut open)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.text_edit_singleline(&mut self.bp_text);
+                    if ui.button("Add").clicked() {
+                        if let Some(a) = parse_hex(&self.bp_text) {
+                            self.breakpoints.insert(a & 0xFF_FFFF);
+                        }
+                    }
+                });
+                let mut remove = None;
+                for &a in &self.breakpoints {
+                    ui.horizontal(|ui| {
+                        ui.monospace(format!("${a:06X}"));
+                        if ui.small_button("remove").clicked() {
+                            remove = Some(a);
+                        }
+                    });
+                }
+                if let Some(a) = remove {
+                    self.breakpoints.remove(&a);
+                }
+            });
+        self.show_bp = open;
+
+        let mut open = self.show_hw;
+        egui::Window::new("Hardware state").open(&mut open).show(ctx, |ui| {
+            let hw = &self.gs.hw;
+            ui.monospace(format!(
+                "speed reg {:02X}  shadow {:02X}  newvideo {:02X}\nstate reg {:02X}  border {:02X}  text/bg {:02X}",
+                hw.speed, hw.shadow.0, hw.newvideo, hw.sw.state_register(), hw.border, hw.tbcolor
+            ));
+        });
+        self.show_hw = open;
+    }
+}
+
+fn flags(p: u8) -> String {
+    "NVMXDIZC"
+        .chars()
+        .enumerate()
+        .map(|(i, c)| if p & (0x80 >> i) != 0 { c } else { '.' })
+        .collect()
+}
+
+fn open_audio(queue: Arc<Mutex<Vec<f32>>>) -> Option<cpal::Stream> {
+    let device = cpal::default_host().default_output_device()?;
+    let config = cpal::StreamConfig {
+        channels: 1,
+        sample_rate: 48_000,
+        buffer_size: cpal::BufferSize::Default,
+    };
+    let mut last = 0.0f32;
+    let stream = device
+        .build_output_stream(
+            config,
+            move |out: &mut [f32], _| {
+                let mut q = queue.lock().unwrap();
+                let n = out.len().min(q.len());
+                out[..n].copy_from_slice(&q[..n]);
+                q.drain(..n);
+                // Underrun: fade out from the last sample rather than cutting to silence, which
+                // would be a click.
+                for o in &mut out[n..] {
+                    last *= 0.995;
+                    *o = last;
+                }
+                if n > 0 {
+                    last = out[n - 1];
+                }
+            },
+            |e| eprintln!("audio: {e}"),
+            None,
+        )
+        .ok()?;
+    stream.play().ok()?;
+    Some(stream)
+}
+
+impl eframe::App for App {
+    fn on_exit(&mut self) {
+        self.save_settings_if_changed();
+    }
+
+    fn ui(&mut self, root: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = root.ctx().clone();
+        let ctx = &ctx;
+        // Run as much emulated time as real time has passed (capped so a stall cannot spiral).
+        let now = std::time::Instant::now();
+        let dt = now.duration_since(self.last).as_secs_f64().min(0.1);
+        self.last = now;
+        self.debt += dt * clock::MASTER_HZ;
+        let mut ticks = (self.debt * self.speed) as u64;
+        self.debt = 0.0;
+        // Let the audio device set the pace at 1x: keep about 50-200 ms queued so that frame-time
+        // jitter never starves it (an underrun is a click).
+        if self._stream.is_some() && self.speed == 1.0 && !self.max_speed && !self.paused {
+            const LOW: usize = 2400;
+            const HIGH: usize = 9600;
+            let queued = self.audio.lock().unwrap().len();
+            if queued < LOW {
+                ticks += ((LOW - queued) as f64 / 48_000.0 * clock::MASTER_HZ) as u64;
+            } else if queued > HIGH {
+                ticks = 0;
+            }
+        }
+        ticks = ticks.min((0.1 * clock::MASTER_HZ) as u64);
+
+        let mut capture: Option<bool> = None;
+        // A click on a menu (or any egui widget drawn over the screen) must not capture the mouse.
+        let over_ui = ctx.input(|i| i.pointer.interact_pos()).is_some_and(|p| {
+            ctx.layer_id_at(p)
+                .is_some_and(|l| l.order != egui::Order::Background)
+        }) || ctx.any_popup_open();
+        ctx.input(|i| {
+            for e in &i.events {
+                match e {
+                    egui::Event::Text(t) => {
+                        for b in t.bytes().filter(u8::is_ascii) {
+                            self.gs.hw.adb.key_down(b);
+                        }
+                    }
+                    egui::Event::Key {
+                        key: egui::Key::Enter,
+                        pressed: true,
+                        ..
+                    } => self.gs.hw.adb.key_down(0x0D),
+                    egui::Event::Key {
+                        key: egui::Key::Backspace,
+                        pressed: true,
+                        ..
+                    } => self.gs.hw.adb.key_down(0x08),
+                    egui::Event::Key {
+                        key: egui::Key::Escape,
+                        pressed: true,
+                        ..
+                    } => self.gs.hw.adb.key_down(0x1B),
+                    egui::Event::Key {
+                        key: egui::Key::ArrowLeft,
+                        pressed: true,
+                        ..
+                    } => self.gs.hw.adb.key_down(0x08),
+                    egui::Event::Key {
+                        key: egui::Key::ArrowRight,
+                        pressed: true,
+                        ..
+                    } => self.gs.hw.adb.key_down(0x15),
+                    egui::Event::Key {
+                        key: egui::Key::ArrowUp,
+                        pressed: true,
+                        ..
+                    } => self.gs.hw.adb.key_down(0x0B),
+                    egui::Event::Key {
+                        key: egui::Key::ArrowDown,
+                        pressed: true,
+                        ..
+                    } => self.gs.hw.adb.key_down(0x0A),
+                    _ => {}
+                }
+            }
+            self.gs.hw.adb.buttons[0] = i.modifiers.alt;
+            self.gs.hw.adb.buttons[1] = i.modifiers.command;
+            for e in &i.events {
+                match e {
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        ..
+                    } => {
+                        if self.mouse_captured {
+                            self.gs.hw.adb.mouse_button(*pressed);
+                        } else if *pressed
+                            && !over_ui
+                            && self.screen_rect.is_some_and(|r| r.contains(*pos))
+                        {
+                            capture = Some(true); // the click that captures is not passed on
+                        }
+                    }
+                    egui::Event::MouseMoved(v) if self.mouse_captured => {
+                        let k = self.mouse_speed / self.display_scale;
+                        self.mouse_rem.0 += v.x * k;
+                        self.mouse_rem.1 += v.y * k;
+                        let (dx, dy) = (self.mouse_rem.0.trunc(), self.mouse_rem.1.trunc());
+                        self.mouse_rem.0 -= dx;
+                        self.mouse_rem.1 -= dy;
+                        self.gs.hw.adb.mouse_move(dx as i32, dy as i32);
+                    }
+                    egui::Event::Key {
+                        key: egui::Key::F9,
+                        pressed: true,
+                        ..
+                    } => capture = Some(!self.mouse_captured),
+                    _ => {}
+                }
+            }
+            if !i.focused && self.mouse_captured {
+                capture = Some(false);
+            }
+        });
+        if let Some(on) = capture {
+            self.set_mouse_capture(ctx, on);
+        }
+
+        if !self.paused {
+            // Max: run flat out for most of a frame (about 12 ms), in 1/60 s slices of emulated time.
+            let started = std::time::Instant::now();
+            let slice = (clock::MASTER_HZ / 60.0) as u64;
+            loop {
+                let n = if self.max_speed { slice } else { ticks };
+                if let Stop::Breakpoint(a) = self.gs.run_until(n, &self.breakpoints) {
+                    self.paused = true;
+                    self.status = format!("Breakpoint at ${a:06X}");
+                    break;
+                }
+                if !self.max_speed || started.elapsed().as_millis() >= 12 {
+                    break;
+                }
+            }
+        } else {
+            for _ in 0..std::mem::take(&mut self.step_pending) {
+                self.gs.step();
+            }
+        }
+        self.frames += 1;
+        // Not while a mouse button is down, so dragging a slider does not write a file every
+        // frame: it is saved when the button is let go.
+        if !ctx.input(|i| i.pointer.any_down()) {
+            self.save_settings_if_changed();
+        }
+        let gain = if self.muted { 0.0 } else { self.volume };
+        let samples = self.gs.take_audio();
+        if self.speed <= 1.0 && !self.max_speed && !self.paused {
+            self.audio
+                .lock()
+                .unwrap()
+                .extend(samples.iter().map(|s| s * gain));
+        }
+
+        let frame = self.gs.hw.render_frame(self.frames / 30 % 2 == 0);
+        let mut rgba = Vec::with_capacity(frame.pixels.len() * 4);
+        for p in &frame.pixels {
+            rgba.extend_from_slice(&[(p >> 16) as u8, (p >> 8) as u8, *p as u8, 255]);
+        }
+        // Crisp pixels at whole-number scales; smooth (bilinear) otherwise, where nearest-neighbour
+        // shows moire in dithered patterns such as the Tour's blue-and-white backgrounds.
+        let filter = if self.integer_scaling {
+            egui::TextureOptions::NEAREST
+        } else {
+            egui::TextureOptions::LINEAR
+        };
+        let image = egui::ColorImage::from_rgba_unmultiplied([video::WIDTH, video::HEIGHT], &rgba);
+        match &mut self.texture {
+            Some(t) => t.set(image, filter),
+            None => self.texture = Some(ctx.load_texture("gs", image, filter)),
+        }
+        if ctx.input(|i| i.key_pressed(egui::Key::F12)) {
+            self.gs.reset();
+            self.paused = false;
+        }
+        if ctx.input(|i| i.key_pressed(egui::Key::F11)) {
+            self.fullscreen = !self.fullscreen;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
+        }
+        if ctx.input(|i| i.key_pressed(egui::Key::F6)) {
+            self.quick_save();
+        }
+        if ctx.input(|i| i.key_pressed(egui::Key::F7)) {
+            self.quick_load();
+        }
+        self.menus(root);
+        self.about_window(ctx);
+        self.windows(ctx);
+        let frame = egui::Frame::central_panel(&ctx.global_style()).inner_margin(BORDER);
+        egui::CentralPanel::default().frame(frame).show(root, |ui| {
+            if let Some(t) = &self.texture {
+                let avail = ui.available_size();
+                let mut scale = (avail.x / video::WIDTH as f32).min(avail.y / video::HEIGHT as f32);
+                if self.integer_scaling {
+                    scale = scale.floor().max(1.0);
+                }
+                let response = ui.image((
+                    t.id(),
+                    egui::vec2(video::WIDTH as f32, video::HEIGHT as f32) * scale,
+                ));
+                self.screen_rect = Some(response.rect);
+                self.display_scale = scale;
+            }
+        });
+        ctx.request_repaint();
+    }
+}
+
+const USAGE: &str = "Usage: apple2gs ROM.bin [DISK_IMAGE...]
+
+  ROM.bin      the Apple IIGS ROM 03 image (256 KB), e.g. roms/ROM3.bin
+  DISK_IMAGE   .po, .hdv, .2mg or .2img images; the first is the boot disk
+
+  -h, --help      show this help
+  -V, --version   show the version";
+
+/// Handle `--help`, `--version` and unknown options before any window is opened. Returns the exit
+/// status if the program should stop.
+fn command_line_exit(args: &[String]) -> Option<i32> {
+    for a in args {
+        match a.as_str() {
+            "-h" | "--help" => {
+                println!("{USAGE}");
+                return Some(0);
+            }
+            "-V" | "--version" => {
+                println!("apple2gs {}", env!("CARGO_PKG_VERSION"));
+                return Some(0);
+            }
+            o if o.starts_with('-') => {
+                eprintln!("apple2gs: unknown option {o}\n\n{USAGE}");
+                return Some(2);
+            }
+            _ => {}
+        }
+    }
+    if args.is_empty() {
+        eprintln!("{USAGE}");
+        return Some(2);
+    }
+    None
+}
+
+fn main() -> eframe::Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(status) = command_line_exit(&args) {
+        std::process::exit(status);
+    }
+    let mut args = args.into_iter();
+    let rom = match std::fs::read(args.next().expect("checked above")) {
+        Ok(rom) => rom,
+        Err(e) => {
+            eprintln!("apple2gs: cannot read the ROM: {e}");
+            std::process::exit(1);
+        }
+    };
+    let (settings, settings_problem) = Settings::load();
+    let mut gs = Gs::new(rom.clone(), settings.ram_kb)
+        .unwrap_or_else(|_| Gs::new(rom, 1024).expect("ROM size"));
+    for path in args {
+        if let Err(e) = gs.insert_disk(std::path::Path::new(&path), true) {
+            eprintln!("{path}: {e:?}");
+        }
+    }
+    let audio = Arc::new(Mutex::new(Vec::new()));
+    let stream = open_audio(audio.clone());
+    let app = App {
+        gs,
+        texture: None,
+        audio,
+        last: std::time::Instant::now(),
+        debt: 0.0,
+        frames: 0,
+        _stream: stream,
+        paused: false,
+        step_pending: 0,
+        speed: settings.speed,
+        max_speed: settings.max_speed,
+        breakpoints: BTreeSet::new(),
+        bp_text: String::new(),
+        mem_text: String::from("0"),
+        mem_addr: 0,
+        show_regs: false,
+        show_dis: false,
+        show_mem: false,
+        show_bp: false,
+        show_hw: false,
+        status: settings_problem.unwrap_or_default(),
+        muted: settings.muted,
+        volume: settings.volume,
+        integer_scaling: settings.integer_scaling,
+        fullscreen: false,
+        quick_state: None,
+        about_open: false,
+        mouse_captured: false,
+        mouse_rem: (0.0, 0.0),
+        mouse_speed: settings.mouse_speed,
+        saved_settings: settings,
+        screen_rect: None,
+        display_scale: 1.0,
+        menu_height: MENU_HEIGHT_GUESS,
+    };
+    eframe::run_native(
+        "Apple IIGS",
+        eframe::NativeOptions {
+            viewport: egui::ViewportBuilder::default()
+                .with_inner_size(window_size(1.0, MENU_HEIGHT_GUESS)),
+            ..Default::default()
+        },
+        Box::new(|_| Ok(Box::new(app))),
+    )
+}
+
+const REPOSITORY: &str = "https://github.com/harrowm/apple2gs-rs";
+
+fn about_contents(ui: &mut egui::Ui) {
+    use egui::RichText;
+    ui.heading("apple2gs-rs");
+    ui.label(format!("Version {}", env!("CARGO_PKG_VERSION")));
+    ui.label(
+        "A cycle-accurate emulator of the Apple IIGS (1986), written in Rust as a testbed for the \
+         m65c816 CPU crate.",
+    );
+    ui.hyperlink_to("github.com/harrowm/apple2gs-rs", REPOSITORY);
+    ui.separator();
+
+    ui.label(RichText::new("Licence").strong());
+    ui.label(
+        "MIT or Apache-2.0, at your option. This is a clean-room implementation: it was written \
+         from published documentation and from observing the ROM run, without reading the source \
+         of any other Apple IIGS emulator.",
+    );
+    ui.separator();
+
+    ui.label(RichText::new("Credits").strong());
+    for (name, what) in [
+        (
+            "Apple Computer",
+            "the Apple IIgs Hardware Reference, the main source for the memory map, the video and the I/O.",
+        ),
+        (
+            "Ensoniq",
+            "the 5503 DOC datasheet, from which the sound chip is built.",
+        ),
+        (
+            "whatisthe2gs.apple2.org.za",
+            "background on the machine and its documentation.",
+        ),
+        (
+            "m65c816",
+            "the 65C816 CPU crate this emulator exists to exercise.",
+        ),
+    ] {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(name).strong());
+            ui.label(what);
+        });
+    }
+    ui.separator();
+
+    ui.label(RichText::new("The IIGS's ROM").strong());
+    ui.label(
+        "The ROM image is not part of this project's licence and is not its authors' work: it is \
+         Apple's firmware (copyright Apple Computer). You must supply your own copy; it is not \
+         distributed here.",
+    );
+}

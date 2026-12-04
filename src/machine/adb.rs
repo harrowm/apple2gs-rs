@@ -1,0 +1,325 @@
+//! The Apple Desktop Bus: the ADB GLU registers and a model of the ADB microcontroller.
+//!
+//! The CPU sees five registers: the keyboard data register (`$C000`), the mouse data register
+//! (`$C024`), the modifier-key register (`$C025`), the command/data register (`$C026`) and the
+//! status register (`$C027`). Behind them a microcontroller runs the bus; we model it at the
+//! command level rather than the bit level: a command byte, its parameter bytes, then its
+//! response bytes, all instantaneous.
+//!
+//! The microcontroller's command set is documented in the Firmware Reference, not the Hardware
+//! Reference, so the parameter counts below come from watching what the ROM sends. *(verify)*
+
+use std::collections::VecDeque;
+
+/// Status register bits.
+pub mod status {
+    pub const MOUSE_FULL: u8 = 0x80;
+    pub const MOUSE_IRQ_EN: u8 = 0x40;
+    pub const DATA_FULL: u8 = 0x20;
+    pub const DATA_IRQ_EN: u8 = 0x10;
+    pub const KEY_FULL: u8 = 0x08;
+    pub const KEY_IRQ_EN: u8 = 0x04;
+    pub const MOUSE_X: u8 = 0x02;
+    pub const CMD_FULL: u8 = 0x01;
+}
+
+/// The ADB GLU and microcontroller.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+pub struct Adb {
+    /// Bytes the micro has for the CPU to read from `$C026`.
+    responses: VecDeque<u8>,
+    /// The command being assembled and how many parameter bytes it still needs.
+    command: Option<(u8, Vec<u8>, usize)>,
+    /// Enable bits of the status register (the read/write ones).
+    enables: u8,
+    /// Keyboard data register: bit 7 is the strobe.
+    key: u8,
+    /// Modifier register.
+    pub modifiers: u8,
+    /// Is a key currently held (the "any key down" flag)?
+    pub any_key_down: bool,
+    /// Game-port buttons / Apple keys: `$C061` (open apple), `$C062` (option), `$C063`.
+    pub buttons: [bool; 3],
+    /// Mouse bytes waiting: first Y then X.
+    mouse: VecDeque<u8>,
+    /// Movement the host has reported that has not yet been turned into mouse bytes. The micro
+    /// reports at most +/-63 per axis per pair of bytes, so a fast flick takes several pairs.
+    pending_dx: i32,
+    pending_dy: i32,
+    /// Is the mouse button held? A change is reported even with no movement.
+    mouse_down: bool,
+    button_dirty: bool,
+    /// The micro's mode byte (`Set modes`/`Clear modes`).
+    mode: u8,
+    /// Commands the model does not know yet (for bring-up).
+    pub unknown_commands: Vec<u8>,
+}
+
+/// Parameter bytes each microcontroller command takes, and what it answers.
+fn command_shape(cmd: u8) -> Option<(usize, &'static [u8])> {
+    Some(match cmd {
+        0x00..=0x03 => (0, &[]),
+        0x04 | 0x05 => (1, &[]),
+        0x06 => (3, &[]),
+        0x07 => (8, &[]),
+        0x08 => (2, &[]),
+        0x09 | 0x0A => (2, &[0]),
+        // Version number: 6 is the ROM 03 micro. *(verify)*
+        0x0B => (0, &[6]),
+        0x0C | 0x0D => (0, &[0xFF, 0xFF]),
+        0x0E | 0x10 => (0, &[]),
+        0x0F => (1, &[]),
+        _ => return None,
+    })
+}
+
+impl Adb {
+    /// A key press arrives from the host keyboard: `ascii` as the Apple II keyboard register sees it.
+    pub fn key_down(&mut self, ascii: u8) {
+        self.key = ascii | 0x80;
+        self.any_key_down = true;
+    }
+
+    pub fn key_up(&mut self) {
+        self.any_key_down = false;
+    }
+
+    /// `$C000`: the keyboard data register.
+    pub fn read_key(&self) -> u8 {
+        self.key
+    }
+
+    /// `$C010`: read returns the any-key-down flag with the key code and clears the strobe.
+    pub fn clear_strobe(&mut self) -> u8 {
+        let v = (self.any_key_down as u8) << 7 | self.key & 0x7F;
+        self.key &= 0x7F;
+        v
+    }
+
+    /// `$C024`: mouse data. Reads alternate Y then X.
+    pub fn read_mouse(&mut self) -> u8 {
+        let v = self.mouse.pop_front().unwrap_or(0x80);
+        self.mouse_fill();
+        v
+    }
+
+    /// The host mouse moved by (`dx`, `dy`) counts (right and down are positive).
+    pub fn mouse_move(&mut self, dx: i32, dy: i32) {
+        self.pending_dx += dx;
+        self.pending_dy += dy;
+        self.mouse_fill();
+    }
+
+    /// The host mouse button went down or up.
+    pub fn mouse_button(&mut self, down: bool) {
+        if down != self.mouse_down {
+            self.mouse_down = down;
+            self.button_dirty = true;
+            self.mouse_fill();
+        }
+    }
+
+    /// When the CPU has taken the last pair, queue the next from the pending movement.
+    ///
+    /// Each byte is: bit 7 = 1 when the button is *up*; bits 6-0 a signed 7-bit delta. X comes first.
+    /// Moving up or left is negative, down or right positive (screen coordinates).
+    fn mouse_fill(&mut self) {
+        if !self.mouse.is_empty() {
+            return;
+        }
+        if self.pending_dx == 0 && self.pending_dy == 0 && !self.button_dirty {
+            return;
+        }
+        let dy = self.pending_dy.clamp(-64, 63);
+        let dx = self.pending_dx.clamp(-64, 63);
+        self.pending_dy -= dy;
+        self.pending_dx -= dx;
+        self.button_dirty = false;
+        let button = (!self.mouse_down as u8) << 7;
+        // The ROM's own reader (FE:B1E1) takes the first byte, read while status bit 1 is clear, as X
+        // and the second, read while bit 1 is set, as Y -- the reverse of the Hardware Reference text.
+        self.mouse.push_back(button | (dx as u8 & 0x7F));
+        self.mouse.push_back(button | (dy as u8 & 0x7F));
+    }
+
+    /// `$C026` read: the next response byte (or the last status if nothing is waiting).
+    pub fn read_data(&mut self) -> u8 {
+        self.responses.pop_front().unwrap_or(0)
+    }
+
+    /// `$C026` write: a command or a parameter byte.
+    pub fn write_data(&mut self, value: u8) {
+        match self.command.take() {
+            Some((cmd, mut params, need)) => {
+                params.push(value);
+                if params.len() == need {
+                    self.finish(cmd, &params);
+                } else {
+                    self.command = Some((cmd, params, need));
+                }
+            }
+            None => match command_shape(value) {
+                Some((0, _)) => self.finish(value, &[]),
+                Some((n, _)) => self.command = Some((value, Vec::new(), n)),
+                None => {
+                    // ADB device commands are forwarded to devices; none are attached yet, so the
+                    // micro reports "no response".
+                    self.unknown_commands.push(value);
+                }
+            },
+        }
+    }
+
+    fn finish(&mut self, cmd: u8, params: &[u8]) {
+        match cmd {
+            0x04 => self.mode |= params[0],
+            0x05 => self.mode &= !params[0],
+            0x0F => self.key_down(params[0] & 0x7F),
+            _ => {}
+        }
+        if let Some((_, answer)) = command_shape(cmd) {
+            self.responses.extend(answer.iter().copied());
+        }
+    }
+
+    /// `$C027` read.
+    pub fn read_status(&mut self) -> u8 {
+        let mut s = self.enables;
+        if !self.mouse.is_empty() {
+            s |= status::MOUSE_FULL;
+            // Bit 1 is clear for the first byte of a pair and set for the second.
+            if self.mouse.len() % 2 == 1 {
+                s |= status::MOUSE_X;
+            }
+        }
+        if !self.responses.is_empty() {
+            s |= status::DATA_FULL;
+        }
+        if self.key & 0x80 != 0 {
+            s |= status::KEY_FULL;
+        }
+        s
+    }
+
+    /// `$C027` write: only the three interrupt-enable bits are writable.
+    pub fn write_status(&mut self, value: u8) {
+        self.enables = value & (status::MOUSE_IRQ_EN | status::DATA_IRQ_EN | status::KEY_IRQ_EN);
+    }
+
+    /// Is the ADB asking for an interrupt?
+    pub fn irq(&self) -> bool {
+        let s = self.read_status_const();
+        (s & status::MOUSE_FULL != 0 && s & status::MOUSE_IRQ_EN != 0)
+            || (s & status::DATA_FULL != 0 && s & status::DATA_IRQ_EN != 0)
+            || (s & status::KEY_FULL != 0 && s & status::KEY_IRQ_EN != 0)
+    }
+
+    fn read_status_const(&self) -> u8 {
+        let mut s = self.enables;
+        if !self.mouse.is_empty() {
+            s |= status::MOUSE_FULL;
+        }
+        if !self.responses.is_empty() {
+            s |= status::DATA_FULL;
+        }
+        if self.key & 0x80 != 0 {
+            s |= status::KEY_FULL;
+        }
+        s
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn mouse_bytes_are_x_then_y_with_button_up_in_bit_7() {
+        let mut a = Adb::default();
+        a.mouse_move(5, -3);
+        assert_ne!(a.read_status() & status::MOUSE_FULL, 0);
+        assert_eq!(
+            a.read_status() & status::MOUSE_X,
+            0,
+            "first byte of the pair"
+        );
+        assert_eq!(a.read_mouse(), 0x80 | 5, "X, button up");
+        assert_ne!(
+            a.read_status() & status::MOUSE_X,
+            0,
+            "second byte of the pair"
+        );
+        assert_eq!(a.read_mouse(), 0x80 | 0x7D, "Y: -3 in 7 bits");
+        assert_eq!(a.read_status() & status::MOUSE_FULL, 0, "queue drained");
+    }
+
+    #[test]
+    fn a_fast_flick_arrives_in_pieces_and_a_click_is_reported_without_movement() {
+        let mut a = Adb::default();
+        a.mouse_move(150, 0);
+        let mut total = 0i32;
+        for _ in 0..3 {
+            let x = a.read_mouse();
+            let _y = a.read_mouse();
+            total += i32::from((x << 1) as i8 >> 1); // sign-extend 7 bits
+        }
+        assert_eq!(total, 150);
+        a.mouse_button(true);
+        assert_eq!(a.read_mouse(), 0x00, "button down clears bit 7");
+        assert_eq!(a.read_mouse(), 0x00);
+        a.mouse_button(false);
+        assert_eq!(a.read_mouse() & 0x80, 0x80);
+    }
+
+    #[test]
+    fn mouse_data_raises_the_interrupt_only_when_enabled() {
+        let mut a = Adb::default();
+        a.mouse_move(1, 1);
+        assert!(!a.irq());
+        a.write_status(status::MOUSE_IRQ_EN);
+        assert!(a.irq());
+    }
+    use super::*;
+
+    #[test]
+    fn version_command_answers_in_the_data_register() {
+        let mut adb = Adb::default();
+        adb.write_data(0x0B);
+        assert_ne!(adb.read_status() & status::DATA_FULL, 0);
+        assert_eq!(adb.read_data(), 6);
+        assert_eq!(adb.read_status() & status::DATA_FULL, 0);
+    }
+
+    #[test]
+    fn commands_collect_their_parameters() {
+        let mut adb = Adb::default();
+        adb.write_data(0x07);
+        for i in 0..8 {
+            adb.write_data(i);
+        }
+        // The next byte starts a new command.
+        adb.write_data(0x0B);
+        assert_eq!(adb.read_data(), 6);
+    }
+
+    #[test]
+    fn keyboard_strobe() {
+        let mut adb = Adb::default();
+        adb.key_down(b'A');
+        assert_eq!(adb.read_key(), 0xC1);
+        assert_ne!(adb.read_status() & status::KEY_FULL, 0);
+        assert_eq!(adb.clear_strobe(), 0xC1);
+        assert_eq!(adb.read_key(), 0x41);
+        adb.key_up();
+        assert_eq!(adb.clear_strobe(), 0x41);
+    }
+
+    #[test]
+    fn interrupt_needs_the_enable_bit() {
+        let mut adb = Adb::default();
+        adb.key_down(b'A');
+        assert!(!adb.irq());
+        adb.write_status(status::KEY_IRQ_EN);
+        assert!(adb.irq());
+        adb.clear_strobe();
+        assert!(!adb.irq());
+    }
+}

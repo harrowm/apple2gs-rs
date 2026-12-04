@@ -1,0 +1,12 @@
+# Minimum line coverage (%) per module, checked by scripts/coverage.sh (cargo-llvm-cov).
+machine/clock.rs 90
+machine/switches.rs 85
+machine/memory.rs 80
+machine/rtc.rs 85
+machine/adb.rs 75
+machine/iwm.rs 75
+machine/smartport.rs 80
+machine/doc5503.rs 85
+machine/sound.rs 85
+machine/scc.rs 85
+machine/debug.rs 85

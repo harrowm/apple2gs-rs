@@ -1,0 +1,8 @@
+/target
+/roms/*
+!/roms/.gitkeep
+/testdata
+.DS_Store
+/mutants.out/
+# Disk images are Apple's or third parties': never committed.
+/disks/

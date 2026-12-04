@@ -1,0 +1,56 @@
+[package]
+name = "apple2gs-rs"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+description = "A cycle-accurate Apple IIGS emulator in Rust, built on the m65c816 CPU crate"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/harrowm/apple2gs-rs"
+readme = "README.md"
+# Not on crates.io yet.
+publish = false
+keywords = ["apple", "apple2gs", "emulator", "65816", "retro"]
+categories = ["emulators"]
+# The ROMs are Apple's: they are never published.
+exclude = [".github", "roms", "testdata", "scripts", "coverage-floors.txt", "plan.md", "CLAUDE.md", "rustfmt.toml"]
+
+[dependencies]
+m65c816 = { version = "0.2.1", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+postcard = { version = "1", features = ["use-std"] }
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+
+[profile.test]
+opt-level = 3
+
+[profile.dev]
+opt-level = 1
+
+[features]
+# The window is on by default; library users can opt out with `default-features = false`.
+default = ["gui"]
+gui = ["dep:eframe", "dep:cpal", "dep:rfd", "dep:serde_json"]
+
+[dependencies.eframe]
+version = "0.38"
+optional = true
+
+[dependencies.cpal]
+version = "0.18"
+optional = true
+
+[[bin]]
+name = "apple2gs"
+path = "src/bin/apple2gs.rs"
+required-features = ["gui"]
+
+[dependencies.serde_json]
+version = "1"
+optional = true
+
+[dependencies.rfd]
+version = "0.18"
+optional = true

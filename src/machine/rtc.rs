@@ -1,0 +1,210 @@
+//! The battery-backed real-time clock and 256 bytes of parameter RAM ("BRAM").
+//!
+//! The CPU talks to the chip one byte at a time through the Data register (`$C033`) and the
+//! Control register (`$C034`): load the data (or ask for a read), set the start bit, wait for it to
+//! clear. The first byte of a transaction is a command; what follows depends on the command.
+//!
+//! Command byte (bit 7 set = the chip sends data, clear = the chip receives): *(verify: the
+//! Hardware Reference leaves this to the firmware; this is from memory and checked by the ROM
+//! accepting the BRAM)*
+//!
+//! | Command (bit 7 = read) | Meaning | Following bytes |
+//! |---|---|---|
+//! | `%x00000aa` | one byte of the 32-bit seconds counter (`aa` = byte number) | data |
+//! | `%x1aaaa00` (`$40-$7F`) | BRAM byte `aaaa` (0-15) | data |
+//! | `%x0111 1aaa` | extended: BRAM byte, `aaa` = address bits 7:5 | address byte (bits 6:2 = address bits 4:0), then data |
+//! | `%x0011 0000` | test register | data |
+//! | `%x0011 0100` | write-protect register (bit 7 set protects BRAM) | data |
+
+/// The chip's state between bytes of a transaction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+enum State {
+    Idle,
+    /// Got a command that needs an address byte next.
+    NeedAddress {
+        read: bool,
+        high: u8,
+    },
+    /// Got everything but the data byte.
+    NeedData {
+        read: bool,
+        what: Register,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+enum Register {
+    Seconds(u8),
+    Bram(u8),
+    Test,
+    WriteProtect,
+}
+
+/// The clock chip.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct Rtc {
+    #[serde(with = "super::snapshot::array256")]
+    pub bram: [u8; 256],
+    /// Seconds since 1 Jan 1904 at power-up of the emulator; ticks forward with the host clock.
+    pub seconds: u32,
+    write_protect: bool,
+    test: u8,
+    state: State,
+}
+
+impl Default for Rtc {
+    fn default() -> Self {
+        Rtc {
+            bram: [0; 256],
+            seconds: 0,
+            write_protect: false,
+            test: 0,
+            state: State::Idle,
+        }
+    }
+}
+
+impl Rtc {
+    /// Set the clock from the host's wall time (the Mac epoch is 1904).
+    pub fn set_from_host(&mut self) {
+        let unix = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        self.seconds = (unix + 2_082_844_800) as u32;
+    }
+
+    /// One byte transfer. `data` is the Data register. `read` is the Control register's
+    /// read/write bit; `last` is its last-byte bit, which ends the transaction.
+    pub fn transfer(&mut self, data: &mut u8, read: bool, last: bool) {
+        self.state = match self.state {
+            State::Idle => self.command(*data),
+            State::NeedAddress { read: r, high } => {
+                let addr = high << 5 | (*data >> 2) & 0x1F;
+                State::NeedData {
+                    read: r,
+                    what: Register::Bram(addr),
+                }
+            }
+            State::NeedData { read: r, what } => {
+                if r || read {
+                    *data = self.read_register(what);
+                } else {
+                    self.write_register(what, *data);
+                }
+                State::NeedData { read: r, what }
+            }
+        };
+        if last {
+            self.state = State::Idle;
+        }
+    }
+
+    fn command(&mut self, cmd: u8) -> State {
+        let read = cmd & 0x80 != 0;
+        let c = cmd & 0x7F;
+        match c {
+            0x00..=0x0F => State::NeedData {
+                read,
+                what: Register::Seconds((c >> 2) & 3),
+            },
+            0x40..=0x7F => State::NeedData {
+                read,
+                what: Register::Bram((c >> 2) & 0xF),
+            },
+            0x38..=0x3F => State::NeedAddress { read, high: c & 7 },
+            0x30 => State::NeedData {
+                read,
+                what: Register::Test,
+            },
+            0x34 => State::NeedData {
+                read,
+                what: Register::WriteProtect,
+            },
+            _ => State::Idle,
+        }
+    }
+
+    fn read_register(&self, what: Register) -> u8 {
+        match what {
+            Register::Seconds(n) => (self.seconds >> (8 * n)) as u8,
+            Register::Bram(a) => self.bram[a as usize],
+            Register::Test => self.test,
+            Register::WriteProtect => (self.write_protect as u8) << 7,
+        }
+    }
+
+    fn write_register(&mut self, what: Register, v: u8) {
+        match what {
+            Register::Seconds(n) => {
+                self.seconds = self.seconds & !(0xFF << (8 * n)) | (v as u32) << (8 * n)
+            }
+            Register::Bram(a) if !self.write_protect => self.bram[a as usize] = v,
+            Register::Bram(_) => {}
+            Register::Test => self.test = v,
+            Register::WriteProtect => self.write_protect = v & 0x80 != 0,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Send a whole transaction: each element is (byte to send, or None to read, last).
+    fn write_bytes(rtc: &mut Rtc, bytes: &[u8]) {
+        for (i, &b) in bytes.iter().enumerate() {
+            let mut d = b;
+            rtc.transfer(&mut d, false, i == bytes.len() - 1);
+        }
+    }
+
+    fn read_after(rtc: &mut Rtc, cmd: &[u8]) -> u8 {
+        for &b in cmd {
+            let mut d = b;
+            rtc.transfer(&mut d, false, false);
+        }
+        let mut d = 0;
+        rtc.transfer(&mut d, true, true);
+        d
+    }
+
+    #[test]
+    fn short_bram_write_then_read() {
+        let mut rtc = Rtc::default();
+        write_bytes(&mut rtc, &[0x4C, 0x5A]); // write BRAM byte 3
+        assert_eq!(rtc.bram[3], 0x5A);
+        assert_eq!(read_after(&mut rtc, &[0xCC]), 0x5A);
+    }
+
+    #[test]
+    fn extended_bram_addresses() {
+        let mut rtc = Rtc::default();
+        // Address 0xC5 = %110_00101: high bits 6 (cmd 0x3E), low bits 5 -> byte 5<<2.
+        write_bytes(&mut rtc, &[0x3E, 5 << 2, 0x77]);
+        assert_eq!(rtc.bram[0xC5], 0x77);
+        assert_eq!(read_after(&mut rtc, &[0xBE, 5 << 2]), 0x77);
+    }
+
+    #[test]
+    fn write_protect_blocks_bram_writes() {
+        let mut rtc = Rtc::default();
+        write_bytes(&mut rtc, &[0x34, 0x80]);
+        write_bytes(&mut rtc, &[0x40, 0x11]);
+        assert_eq!(rtc.bram[0], 0);
+        write_bytes(&mut rtc, &[0x34, 0x00]);
+        write_bytes(&mut rtc, &[0x40, 0x11]);
+        assert_eq!(rtc.bram[0], 0x11);
+    }
+
+    #[test]
+    fn seconds_counter_bytes() {
+        let mut rtc = Rtc {
+            seconds: 0x1234_5678,
+            ..Rtc::default()
+        };
+        assert_eq!(read_after(&mut rtc, &[0x80]), 0x78);
+        assert_eq!(read_after(&mut rtc, &[0x84]), 0x56);
+        assert_eq!(read_after(&mut rtc, &[0x8C]), 0x12);
+    }
+}

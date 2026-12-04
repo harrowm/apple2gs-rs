@@ -1,0 +1,138 @@
+# Decisions log
+
+Decisions made while building, newest last. Each says what, why, and how to revisit.
+
+## D1. Licence: MIT OR Apache-2.0, clean room (2026-12-03)
+Owner's choice. **No GSplus, KEGS or MAME source is read.** Facts come from Apple's manuals,
+the Ensoniq datasheet and public hardware write-ups, and from running a real ROM (the ROM is a
+black-box oracle: if it boots, our hardware model is right enough). Anything recalled from memory
+rather than a document is tagged *(verify)* in the code and listed in `docs/verify.md`.
+
+## D2. Crate name `apple2gs-rs`; ROM 03 first (2026-12-03)
+Owner's choice. ROM 01 support is a later, smaller step.
+
+## D3. ROM supplied by owner at `roms/ROM3.bin` (256 KB, never committed) (2026-12-03)
+Tests that need it print SKIPPED when it is missing (`REQUIRE_TEST_DATA=1` makes them fail).
+This lets the real ROM serve as the integration test from M1 on.
+
+## D4. Time base is the 14.318 MHz "14M" clock, not 28.636 MHz (M2)
+All IIGS timing is a whole number of 14M ticks: a fast CPU cycle is 5, a slow (1 MHz) cycle is
+14, and a scanline is 912 (one long cycle of 16 plus 64 of 14). A coarser unit means smaller
+numbers and the same accuracy.
+
+## D5. No page table yet: the memory map is a function (M1)
+`Hw::map` decides where an address goes from the switch state on each access. The plan called for
+a rebuilt page table; do that only if profiling in M9 shows this is hot.
+
+## D6. Language-card bank 2 lives under the I/O window (M1)
+LC bank-2 `$D000` RAM is kept in the physical RAM at `$C000-$CFFF` of the same bank, which is
+otherwise unused (I/O sits there). This is a modelling choice; software cannot tell.
+
+## D7. The real ROM is the integration oracle (M3)
+Bring-up is driven by running ROM 03 and tracing where it waits (`examples/trace.rs`, `dis.rs`,
+`boot.rs` with `TRACE_IO`). Each blocker became a device model: `$C046` bit 7 (mouse button) sent
+the ROM to its diagnostics screen; `$C0EF/$C0EE` need an IWM mode register; the IWM write path
+needs a shifter underrun; the ADB micro needs the 8-byte `SYNC` command. Unknown I/O reads return 0
+(not stale bus data) and are counted in `Hw::unknown_io`.
+
+## D8. ADB micro modelled at command level (M3)
+Parameter counts come from observing the ROM (`SYNC` = 8 bytes). Timing of the real micro is not
+modelled; commands complete instantly.
+
+## D9. IWM write timing (M3)
+A byte takes 8 bit cells (4 us, or 2 us in fast mode) to shift out; the handshake register's
+underrun bit goes low when the shifter runs dry. Read path and drives come in M5.
+
+## D10. Fixed 640x400 canvas; whole-frame rendering (M4)
+Super Hi-Res fills the canvas; Apple II modes are 560x384 centred in a border of the border
+colour (the real border is wider). The frame is rendered from memory in one go, with SHR
+control bytes and palettes read per line. Mid-frame raster changes (palette swaps from scan-line
+interrupts) are therefore not shown yet: rendering each line as the beam passes is an M9 item.
+
+## D11. Own 5x7 font (M4)
+The Mega II's character ROM is not in the system ROM, and no font may be copied (clean room). `font.rs`
+is a plain 5x7 face drawn for this project. MouseText ($40-$5F with ALTCHARSET) shows as a block.
+
+## D11a. Is the text font inside ROM 03? Checked: not in a recognisable form (M5)
+The owner suggested the character font lives in the system ROM. We scanned `ROM3.bin` for the rows of an
+`A` glyph in plain, bit-reversed, inverted and shifted 7-bit forms, and for `3E 22 22` runs: no hits. The
+IIGS ROM does carry QuickDraw II fonts (a different, strike-format layout for Super Hi-Res), but not a
+text-mode character generator we can read. We keep the project's own 5x7 font (D11). Open item: an optional
+user-supplied font file (e.g. `roms/charrom.bin`) that, when present, replaces the built-in glyphs.
+
+## D12. Disks: firmware-level SmartPort/ProDOS first, bit-level IWM later (M5)
+A slot-7 card with a 256-byte firmware page (boots block 0 of unit 1) and entry points that the
+emulator intercepts (`Gs::step` notices the PC arriving at `$C7F0`/`$C7F3` while the card ROM is mapped and
+performs the call in Rust). Gives hard-disk and 800K ProDOS-order images (`.po`, `.hdv`, `.2mg`). Proven by
+booting a synthetic image through the real ROM (`tests/disk_boot.rs`). NOT yet done: Disk II (5.25") and 3.5"
+at the bit level through the IWM, WOZ, DOS-order images, SCSI. The SmartPort path (GS/OS) is implemented and unit
+tested but not exercised by a real GS/OS disk: none is available locally.
+
+## D13. Sound: DOC is a pure state machine; scans are batched; output is mono 48 kHz (M6)
+`doc5503.rs` follows the datasheet (register map, modes, address formula, `$E0` format, enable-count rate).
+The chip is stepped lazily to the machine clock on every register access and once per instruction by the IRQ
+poll. A scan updates all active oscillators at one instant (not slot by slot), which is inaudible. Output is
+resampled by sample-and-hold to a fixed 48 kHz mono stream with all oscillators summed (the real chip routes
+them to 8 voice channels; the IIGS mixes them for the speaker). The speaker at `$C030` is added as a +/-0.25
+square wave. The mix divisor (128 x 255 x 8) is a loudness choice, not from a document.
+
+## D14. Sync/AM and swap are interpreted from a terse datasheet (M6)
+Sync (even oscillator): when it completes a cycle it restarts itself and its odd partner. AM (odd oscillator):
+amplitude comes from the previous even oscillator's sample and both volumes are ignored. Swap: halts at the end of
+its table and clears the partner's halt bit. A zero sample byte halts in every mode. Free-run raises an
+interrupt each time the table wraps. All of these are best readings; see verify.md.
+
+## D15. GUI is a default feature that library users can switch off (M8)
+`gui` is on by default, so `cargo run --release -- roms/ROM3.bin disk.po` opens the window; a library user
+sets `default-features = false` and CI checks that build. The `gui` feature builds `src/bin/apple2gs.rs` (eframe/egui window, cpal 48 kHz mono audio, typed keys to the
+ADB keyboard register, Alt/Cmd as the Apple keys, disks from the command line). The window is not exercised by automated tests; the debugger core (`machine::debug`) is.
+Keys are ASCII only for now: no ADB key codes, so no modifier-only or raw-key software.
+
+## D16. `$C071-$C07F` read ROM; interrupt-vector fetches always come from ROM (found with the Tour and System 6)
+The ROM's BRK/IRQ/NMI vectors point at `$00:C071-C07F`, where the firmware keeps small stubs that `JML` into
+the `$E1:0000` vector table. Those I/O-page addresses return the last ROM bank's bytes. Separately, once a
+program turns language-card RAM on, bank-0 `$FFE0-$FFFF` would read RAM, and a VBL interrupt then jumped through
+garbage. The first model was "ROM until written per byte", but the System 6 Installer copies a code image over
+`$FFE0-$FFFF` (that region holds ordinary code, executed from RAM) with interrupts enabled; the next interrupt
+fetched half-copied vectors. So: the CPU's vector-pull cycle (`Bus::read_vector`, VPB low) is always answered by
+the ROM, while data and opcode reads of those addresses see the RAM. Unverified against hardware: see verify.md.
+
+## D17. Save states use serde + postcard; the ROM is not stored (M9)
+`machine/snapshot.rs`: `Gs::save_state` / `Gs::load_state`. The CPU is serialised through m65c816's own `serde`
+feature, so its hidden state (pending interrupt, WAI/STP) comes along. A state records a ROM checksum and the RAM
+size and refuses to load into a different machine. Slot-7 disks are included. Format is `A2GS` + version byte +
+postcard; bump `VERSION` whenever a serialised field changes. States are not portable across versions. Host
+audio and the transient sample queue are cleared on load. GUI: File > Save state / Load state / Quick save (F6) /
+Quick load (F7), as in atom-rs; the extension is `.a2gsstate`.
+
+## D18. Mouse: relative motion with capture, like other emulators (M9)
+The ADB mouse reports *relative* counts and the IIGS draws its own pointer, so absolute host positions cannot
+be mapped. Click the emulated screen (or press F9, or Input > Capture mouse) to capture: the host pointer is
+hidden and locked (`CursorGrab::Locked` on macOS, `Confined` elsewhere), raw motion (`Event::MouseMoved`)
+divided by the display scale feeds `Adb::mouse_move`, and the primary button feeds `Adb::mouse_button`. F9 or
+losing window focus releases it. Esc is not used to release because IIGS software uses it. A "mouse speed"
+slider scales the counts. `$C024` format from the Hardware Reference: bit 7 = 1 when the button is up, bits 6-0 a
+signed delta. The ROM's own reader takes the first byte (status bit 1 clear) as X and the second as Y, contrary to the manual text, so X is queued first. Deltas beyond +/-63 are
+queued over several pairs. Unverified: the units of macOS raw motion (see verify.md).
+
+## D19. Audio: box-filtered output, DC-blocked, paced by the audio device (M9)
+Plain sample-and-hold of the 26 kHz DOC scans at 48 kHz was harsh, so the DOC now outputs the *average* of its
+piecewise-constant mix over each output period (`Doc::settle`). The speaker (a +/-0.25 step per `$C030`) left a
+permanent DC offset, so `Sound::take_samples` runs a one-pole ~4 Hz high-pass. The GUI keeps 50-200 ms of audio
+queued and runs extra or fewer emulated ticks to hold that level at 1x speed (an underrun is audible as a click),
+and fades out of an underrun instead of cutting to zero. Audio cannot be judged headless: the Tour's music was
+checked only for plausible oscillator setups (see `examples/doc_dump.rs`).
+
+## D20. Window settings are remembered in `~/.config/apple2gs-rs/settings.json`
+Speed (and Max), fast RAM size, volume, mute, mouse speed and integer scaling are saved as plain JSON when
+they change (not while a mouse button is down) and on exit. A missing field takes its default and values out of
+range are clamped, so a hand-edited or older file still loads. Same layout as the sibling `atom-rs`
+emulator. Disk images are not remembered: they come from the command line.
+
+## D21. Disk writes are written through to the image file
+Each image is held in memory for reads, and every block the guest writes is also written to the file at once
+(a seek and a 512-byte write; a 2IMG's header offset is respected). The file is therefore never behind the
+emulator, a crash loses nothing the OS had accepted, and the earlier "flush every ~2 s" timer, which rewrote
+the whole 32 MB image, is gone. If the file cannot be written the guest gets an I/O error and memory is left
+unchanged. Restoring a save state writes the restored images out in full, since they replace what the files
+held. Reads never touch the file.
