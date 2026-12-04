@@ -1,7 +1,8 @@
 # apple2gs-rs
 
-A cycle-accurate Apple IIGS emulator in Rust, and a testbed for the
-[`m65c816`](https://crates.io/crates/m65c816) CPU crate. **Work in progress** (see `plan.md` and
+A cycle-accurate Apple IIGS emulator in Rust, built on the
+[`m65c816`](https://crates.io/crates/m65c816) CPU crate ([source](https://github.com/harrowm/m65c816)),
+which it also serves as a testbed for. **Work in progress** (see `plan.md` and
 `docs/compat.md` for what works).
 
 Licence: MIT OR Apache-2.0.
