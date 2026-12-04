@@ -126,3 +126,9 @@ bits, and the seconds counter runs). Failing or incomplete:
 - Disk Port Test needs a ProDOS-formatted disk and a keypress; Video, Keyboard/Mouse and Memory Expansion tests not yet run.
 
 The window used to leave the any-key-down flag set forever and let a second key in one frame overwrite the first; both fixed.
+
+Character Generator Test: it opens `CHARS/<language>` for each of nine languages (Swedish first) and the image has no
+`CHARS` folder (the eight 8 KB language files sit in the root). That is a disk-layout problem, not a language setting:
+BRAM is not involved. Moving those files into a new `CHARS` folder (done on a copy, outside the repo, as `disks/` is
+git-ignored) makes the test run and show "Language: Swedish". It uses our own font, since the Mega II character ROM
+is not readable from the system ROM (D11a).
