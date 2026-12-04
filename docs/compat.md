@@ -62,7 +62,11 @@ What the disk does, found by tracing it headless (no other emulator's source con
   its music tick. The register now keeps the last oscillator number after the interrupt is cleared (bit 7 reads 1:
   IRQ line high). With that the player programs swap-mode voice pairs and the audio is present all the way
   through (steady level checked over 20 s). *(verify against hardware)*
-- Still to do: listen to it (is the tempo/pitch right?), cycle-exact timing.
+- Timing: fast-RAM refresh now steals one fast cycle about every 3.5 us (Hardware Reference: about 8% for programs
+  in RAM, none in ROM); the slow-clock synchronisation and the long first cycle of each line were already modelled.
+  The demo still runs, music and visualiser included.
+- Still to do: listen to it (is the tempo/pitch right?), compare the effects' timing with real hardware (we have none
+  to hand), DMA/VGC bus stalls, the border.
 
 ### How the 3.5" drive was verified
 No sector was written from memory: the ROM's own driver is the oracle. It rejected our first tracks until (1) the

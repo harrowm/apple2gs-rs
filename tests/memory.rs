@@ -162,6 +162,7 @@ fn internal_slot_rom_and_the_c8_latch() {
 #[test]
 fn timing_fast_ram_is_5_ticks_and_slow_memory_waits_for_the_slow_clock() {
     let mut h = hw();
+    h.refresh_due = u64::MAX; // measure the bare cycle times, without refresh stalls
     let t0 = h.time;
     h.read(0x00_1000);
     assert_eq!(h.time - t0, clock::FAST_CYCLE);
@@ -192,4 +193,28 @@ fn slow_speed_makes_every_cycle_a_slow_cycle() {
     let t = h.time;
     h.read(0x00_1000);
     assert_eq!(h.time, clock::slow_access_end(t));
+}
+
+#[test]
+fn fast_ram_refresh_costs_about_nine_percent_and_rom_none() {
+    let mut h = hw();
+    let t0 = h.time;
+    for _ in 0..10_000 {
+        h.read(0x00_1000);
+    }
+    let per = (h.time - t0) as f64 / 10_000.0 / clock::FAST_CYCLE as f64;
+    assert!(
+        (1.07..1.12).contains(&per),
+        "fast RAM: {per:.3} cycles per access"
+    );
+    // The Hardware Reference: refresh costs RAM programs about 8%.
+    let t1 = h.time;
+    for _ in 0..10_000 {
+        h.read(0xFF_F000);
+    }
+    assert_eq!(
+        h.time - t1,
+        10_000 * clock::FAST_CYCLE,
+        "ROM cycles overlap refresh"
+    );
 }

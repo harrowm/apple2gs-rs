@@ -56,6 +56,7 @@ struct Snapshot {
     border: u8,
     time: u64,
     bus_latch: u8,
+    refresh_due: u64,
     clock_data: u8,
     rtc: Rtc,
     adb: Adb,
@@ -83,6 +84,7 @@ struct SnapshotRef<'a> {
     border: u8,
     time: u64,
     bus_latch: u8,
+    refresh_due: u64,
     clock_data: u8,
     rtc: &'a Rtc,
     adb: &'a Adb,
@@ -120,6 +122,7 @@ impl Gs {
             border: hw.border,
             time: hw.time,
             bus_latch: hw.bus_latch,
+            refresh_due: hw.refresh_due,
             clock_data: hw.clock_data,
             rtc: &hw.rtc,
             adb: &hw.adb,
@@ -174,6 +177,7 @@ impl Gs {
         hw.border = s.border;
         hw.time = s.time;
         hw.bus_latch = s.bus_latch;
+        hw.refresh_due = s.refresh_due;
         hw.clock_data = s.clock_data;
         hw.rtc = s.rtc;
         hw.adb = s.adb;

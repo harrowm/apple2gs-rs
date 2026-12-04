@@ -67,6 +67,8 @@ pub struct Hw {
     pub shadow: Shadow,
     /// Super Hi-Res lines drawn as the beam passes (see `video.rs`); created on first use.
     pub(crate) raster: Option<Box<super::video::ShrRaster>>,
+    /// Time at which the next fast-RAM refresh cycle is due (see `charge_ram`).
+    pub refresh_due: u64,
     /// Speed register (`$C036`): bit 7 fast, bit 6 power-on, bit 4 shadow all banks, bits 3:0 slot speed.
     pub speed: u8,
     /// Slot ROM select (`$C02D`): bit n set means slot n's card ROM (clear: internal ROM).
@@ -129,6 +131,7 @@ impl Hw {
             monocolor: 0,
             langsel: 0,
             raster: None,
+            refresh_due: Self::REFRESH_TICKS,
             time: 0,
             bus_latch: 0,
             unknown_io: BTreeMap::new(),
@@ -302,6 +305,21 @@ impl Hw {
         };
     }
 
+    /// Ticks between the FPI's RAM refresh cycles in fast mode (about 3.5 microseconds).
+    const REFRESH_TICKS: u64 = 50;
+
+    /// Charge a CPU bus cycle. In fast mode a cycle that uses fast RAM may first have to wait for a
+    /// refresh cycle, which takes one fast cycle; ROM cycles overlap refresh, and in slow mode it
+    /// happens in an unused part of the cycle. Together that costs fast-RAM programs about 9%
+    /// (the Hardware Reference says about 8%).
+    fn charge_access(&mut self, slow: bool, fast_ram: bool) {
+        if fast_ram && !slow && self.cpu_fast() && self.time >= self.refresh_due {
+            self.time += clock::FAST_CYCLE;
+            self.refresh_due = self.time + Self::REFRESH_TICKS - clock::FAST_CYCLE;
+        }
+        self.charge(slow);
+    }
+
     /// A cycle with no bus access (fast, or one slow cycle in slow mode).
     pub(crate) fn charge_internal(&mut self) {
         self.charge(false);
@@ -328,7 +346,7 @@ impl Hw {
                 | Target::Rom { slow: true, .. }
                 | Target::Open { slow: true }
         );
-        self.charge(slow);
+        self.charge_access(slow, matches!(target, Target::Fast { shadow: None, .. }));
         let value = match target {
             Target::Fast { index, .. } => self.fast_ram[index],
             Target::Slow(index) => self.slow_ram[index],
@@ -370,7 +388,7 @@ impl Hw {
                 ..
             }
         );
-        self.charge(slow);
+        self.charge_access(slow, matches!(target, Target::Fast { shadow: None, .. }));
         self.bus_latch = value;
         // A write into the Super Hi-Res area: draw what the beam has passed so far first.
         let shr_index = match target {

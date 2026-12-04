@@ -150,3 +150,9 @@ instruction and before any CPU write into the SHR area (`$E1:2000-9FFF`), so a w
 position (display starts at slow cycle 25 of 65). The finished frame is kept for the UI. Cost is a few comparisons
 per instruction. Not modelled: the border, DMA/refresh stalls moving the beam, and reads of video RAM by the VGC
 seeing shadow-register latency.
+
+## D24. Fast-RAM refresh is a one-cycle stall every 50 ticks
+The Hardware Reference puts refresh at about 8% for programs in RAM, one cycle about every 3.5 us, hidden when the
+CPU runs ROM or the slow clock. `Hw::charge_access` adds one fast cycle (5 ticks) whenever a fast-RAM cycle starts
+after the refresh is due, then schedules the next 45 ticks later (about 9%). The phase relative to the scan line is
+not known, so it free-runs. Shadowed writes and slow-memory accesses are on the slow clock and never pay it.
