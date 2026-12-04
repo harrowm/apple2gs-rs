@@ -1,12 +1,17 @@
-# Minimum line coverage (%) per module, checked by scripts/coverage.sh (cargo-llvm-cov).
-machine/clock.rs 90
-machine/switches.rs 85
-machine/memory.rs 80
-machine/rtc.rs 85
-machine/adb.rs 75
-machine/iwm.rs 75
-machine/smartport.rs 80
-machine/doc5503.rs 85
-machine/sound.rs 85
-machine/scc.rs 85
-machine/debug.rs 85
+# Minimum line coverage (%) per module, checked by scripts/check_coverage.sh (cargo-llvm-cov).
+src/machine/clock.rs     99
+src/machine/switches.rs  99
+src/machine/memory.rs    85
+src/machine/rtc.rs       85
+src/machine/adb.rs       90
+src/machine/iwm.rs       95
+src/machine/smartport.rs 96
+src/machine/doc5503.rs   94
+src/machine/sound.rs     99
+src/machine/scc.rs       89
+src/machine/debug.rs     85
+src/machine/gcr525.rs    94
+src/machine/drive525.rs  94
+src/machine/gameport.rs  99
+src/machine/gcr35.rs     98
+src/machine/drive35.rs   92

@@ -1,5 +1,13 @@
 # apple2gs-rs
 
+[![CI](https://github.com/harrowm/apple2gs-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/harrowm/apple2gs-rs/actions/workflows/ci.yml)
+![tests](https://raw.githubusercontent.com/harrowm/apple2gs-rs/main/badges/tests.svg)
+![coverage](https://raw.githubusercontent.com/harrowm/apple2gs-rs/main/badges/coverage.svg)
+[![crates.io](https://img.shields.io/crates/v/apple2gs-rs.svg)](https://crates.io/crates/apple2gs-rs)
+[![docs.rs](https://docs.rs/apple2gs-rs/badge.svg)](https://docs.rs/apple2gs-rs)
+[![Licence: MIT OR Apache-2.0](https://img.shields.io/badge/licence-MIT%20OR%20Apache--2.0-blue.svg)](https://github.com/harrowm/apple2gs-rs/blob/main/LICENSE-MIT)
+![Rust 2024](https://img.shields.io/badge/rust-2024%20edition-orange.svg)
+
 A cycle-accurate Apple IIGS emulator in Rust, built on the
 [`m65c816`](https://crates.io/crates/m65c816) CPU crate ([source](https://github.com/harrowm/m65c816)),
 which it also serves as a testbed for. **Work in progress** (see `plan.md` and
