@@ -63,6 +63,10 @@ struct App {
 /// Space around the screen, so it clears the window's rounded corners.
 const BORDER: f32 = 12.0;
 
+/// Screen height the desktop keeps for itself: the system menu bar, the Dock and this window's title bar.
+/// (A 934 pt screen held at most an 842 pt window.)
+const SCREEN_RESERVE: f32 = 130.0;
+
 /// Menu bar height used for the first window, before the real one has been measured.
 const MENU_HEIGHT_GUESS: f32 = 34.0;
 
@@ -453,10 +457,10 @@ impl App {
                 ui.menu_button("View", |ui| {
                     for (label, scale) in [("Window size 1x", 1.0), ("Window size 2x", 2.0)] {
                         // With whole-number scaling a size the screen cannot hold would show a smaller
-                        // picture than it says, so it is greyed out. (Title bar and menu bar: ~60.)
+                        // picture than it says, so it is greyed out. 
                         let fits = !self.integer_scaling
                             || ui.ctx().input(|i| i.viewport().monitor_size).is_none_or(|m| {
-                                window_size(scale, self.chrome)[1] + 60.0 <= m.y
+                                window_size(scale, self.chrome)[1] + SCREEN_RESERVE <= m.y
                             });
                         if ui.add_enabled(fits, egui::Button::new(label)).clicked() {
                             let [w, h] = window_size(scale, self.chrome);
