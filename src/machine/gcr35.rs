@@ -208,6 +208,167 @@ pub fn build_track(image: &[u8], sides: u8, track: u8, side: u8) -> Vec<bool> {
     bits.0
 }
 
+/// The value (0-63) a disk byte stands for, or none if it is not one of the 64 valid disk bytes.
+fn gcr_value(byte: u8) -> Option<u8> {
+    GCR.iter().position(|&g| g == byte).map(|v| v as u8)
+}
+
+/// The disk bytes the IWM's read shifter would deliver from a bit stream that wraps around: a byte
+/// starts at a 1 bit and is complete when its eighth bit is in.
+fn disk_bytes(bits: &[bool]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(bits.len() / 8);
+    let (mut shift, mut count, mut started) = (0u8, 0, false);
+    // A little of the start again, so a field that wraps past the end of the track is whole.
+    for &b in bits.iter().chain(bits.iter().take(8 * 760)) {
+        if !started {
+            if !b {
+                continue;
+            }
+            started = true;
+            shift = 0;
+            count = 0;
+        }
+        shift = shift << 1 | u8::from(b);
+        count += 1;
+        if count == 8 {
+            out.push(shift);
+            started = false;
+        }
+    }
+    out
+}
+
+/// Undo `encode_data`: the 703 six-bit values of a data field back to its 524 bytes (12 tag bytes
+/// then 512 data bytes), or none if the checksum does not match.
+fn decode_data(values: &[u8]) -> Option<Vec<u8>> {
+    if values.len() < 703 {
+        return None;
+    }
+    let mut sum = Checksum::default();
+    let mut out = Vec::with_capacity(524);
+    let step = |sum: &mut Checksum, a: u8, b: u8, c: u8, has_c: bool| {
+        sum.c1 = sum.c1.rotate_left(1);
+        let carry = sum.c1 & 1;
+        let a = a ^ sum.c1;
+        let (c3, carry) = add_with_carry(sum.c3, a, carry);
+        sum.c3 = c3;
+        let b = b ^ sum.c3;
+        let (c2, carry) = add_with_carry(sum.c2, b, carry);
+        sum.c2 = c2;
+        let c = c ^ sum.c2;
+        if has_c {
+            sum.c1 = add_with_carry(sum.c1, c, carry).0;
+        }
+        (a, b, c)
+    };
+    for g in values[..696].chunks(4) {
+        let hi = g[0];
+        let (a, b, c) = step(
+            &mut sum,
+            g[1] | (hi << 2 & 0xC0),
+            g[2] | (hi << 4 & 0xC0),
+            g[3] | (hi << 6 & 0xC0),
+            true,
+        );
+        out.extend_from_slice(&[a, b, c]);
+    }
+    // The last group holds two bytes.
+    let hi = values[696];
+    let (a, b, _) = step(
+        &mut sum,
+        values[697] | (hi << 2 & 0xC0),
+        values[698] | (hi << 4 & 0xC0),
+        0,
+        false,
+    );
+    out.extend_from_slice(&[a, b]);
+    let end = &values[699..703];
+    let good = end[1] == sum.c3 & 0x3F
+        && end[2] == sum.c2 & 0x3F
+        && end[3] == sum.c1 & 0x3F
+        && end[0] == (sum.c3 & 0xC0) >> 2 | (sum.c2 & 0xC0) >> 4 | (sum.c1 & 0xC0) >> 6;
+    good.then_some(out)
+}
+
+/// A sector found on a track: its number and its 512 data bytes.
+pub struct FoundSector {
+    pub sector: u8,
+    pub data: Vec<u8>,
+}
+
+/// Read the sectors out of a track's bit stream, as the ROM driver would: an address field whose
+/// checksum, track, side and sector are right, followed soon by a data field whose checksum is right.
+/// Anything else (garbage left by a half-finished write, a sector from another track) is ignored.
+pub fn decode_track(bits: &[bool], sides: u8, track: u8, side: u8) -> Vec<FoundSector> {
+    let count = sectors_on_track(track);
+    let format = if sides == 2 { 0x22 } else { 0x02 };
+    let bytes = disk_bytes(bits);
+    let mut found: Vec<FoundSector> = Vec::new();
+    let mut i = 0;
+    while i + 8 < bytes.len() {
+        if bytes[i..i + 3] != [0xD5, 0xAA, 0x96] {
+            i += 1;
+            continue;
+        }
+        let header: Option<Vec<u8>> = bytes[i + 3..i + 8].iter().map(|&b| gcr_value(b)).collect();
+        let Some(v) = header else {
+            i += 1;
+            continue;
+        };
+        let ok = v[4] == v[0] ^ v[1] ^ v[2] ^ v[3]
+            && v[0] == track & 0x3F
+            && v[2] == side << 5 | track >> 6
+            && v[3] == format
+            && v[1] < count;
+        if !ok {
+            i += 1;
+            continue;
+        }
+        // The data field follows within the gap after the header.
+        let limit = (i + 8 + 40).min(bytes.len().saturating_sub(3));
+        let Some(j) = (i + 8..limit).find(|&j| bytes[j..j + 3] == [0xD5, 0xAA, 0xAD]) else {
+            i += 1;
+            continue;
+        };
+        let values: Option<Vec<u8>> = bytes
+            .get(j + 3..j + 3 + 1 + 703)
+            .and_then(|f| f.iter().map(|&b| gcr_value(b)).collect());
+        if let Some(values) = values {
+            if values[0] == v[1] {
+                if let Some(data) = decode_data(&values[1..]) {
+                    if !found.iter().any(|f| f.sector == v[1]) {
+                        found.push(FoundSector {
+                            sector: v[1],
+                            data: data[TAG_BYTES..].to_vec(),
+                        });
+                    }
+                    i = j + 4;
+                    continue;
+                }
+            }
+        }
+        i += 1;
+    }
+    found
+}
+
+/// Copy the sectors found in `bits` into the block image, returning the blocks that changed.
+pub fn apply_track(image: &mut [u8], sides: u8, track: u8, side: u8, bits: &[bool]) -> Vec<usize> {
+    let first =
+        first_block(track, sides) + usize::from(side) * usize::from(sectors_on_track(track));
+    let mut changed = Vec::new();
+    for f in decode_track(bits, sides, track, side) {
+        let block = first + usize::from(f.sector);
+        if let Some(dest) = image.get_mut(block * 512..block * 512 + 512) {
+            if dest != f.data.as_slice() {
+                dest.copy_from_slice(&f.data);
+                changed.push(block);
+            }
+        }
+    }
+    changed
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -261,126 +422,98 @@ mod tests {
         assert_eq!(sector_order(8).len(), 8);
     }
 
-    /// Read disk bytes from a bit stream the way the IWM does: a byte starts at a 1 bit and is
-    /// complete when its eighth bit is in.
-    fn disk_bytes(bits: &[bool]) -> Vec<u8> {
-        let mut out = Vec::new();
-        let mut sr = 0u8;
-        let mut started = false;
-        let mut n = 0;
-        for &b in bits.iter().chain(bits.iter().take(200)) {
-            if !started {
-                if !b {
-                    continue;
-                }
-                started = true;
-                sr = 0;
-                n = 0;
-            }
-            sr = sr << 1 | u8::from(b);
-            n += 1;
-            if n == 8 {
-                out.push(sr);
-                started = false;
-            }
-        }
-        out
-    }
-
-    fn decode_value(b: u8) -> u8 {
-        GCR.iter()
-            .position(|&g| g == b)
-            .unwrap_or_else(|| panic!("{b:02X} is not a disk byte")) as u8
+    fn test_image() -> Vec<u8> {
+        (0..819_200usize).map(|i| (i * 7 + i / 512) as u8).collect()
     }
 
     #[test]
     fn a_track_decodes_back_to_the_image_with_good_checksums() {
-        let image: Vec<u8> = (0..819_200usize).map(|i| (i * 7 + i / 512) as u8).collect();
+        let image = test_image();
         for (track, side) in [(0u8, 0u8), (3, 1), (20, 0), (79, 1)] {
             let bits = build_track(&image, 2, track, side);
             assert_eq!(bits.len(), bits_per_revolution(track));
-            let bytes = disk_bytes(&bits);
+            let found = decode_track(&bits, 2, track, side);
             let count = usize::from(sectors_on_track(track));
-            let mut found = vec![false; count];
-            let mut i = 0;
-            while i + 5 < bytes.len() {
-                if bytes[i..i + 3] != [0xD5, 0xAA, 0x96] {
-                    i += 1;
-                    continue;
-                }
-                let v: Vec<u8> = bytes[i + 3..i + 8]
-                    .iter()
-                    .map(|&b| decode_value(b))
-                    .collect();
-                assert_eq!(v[4], v[0] ^ v[1] ^ v[2] ^ v[3], "header checksum");
-                assert_eq!((v[0], v[2] >> 5, v[3]), (track & 0x3F, side, 0x22));
-                let sector = usize::from(v[1]);
-                // Find the data field that follows.
-                let mut j = i + 8;
-                while bytes[j..j + 3] != [0xD5, 0xAA, 0xAD] {
-                    j += 1;
-                }
-                assert_eq!(decode_value(bytes[j + 3]), v[1]);
-                let enc: Vec<u8> = bytes[j + 4..j + 4 + 703]
-                    .iter()
-                    .map(|&b| decode_value(b))
-                    .collect();
-                let mut sum = Checksum::default();
-                let mut data = Vec::new();
-                for g in enc[..696].chunks(4) {
-                    let hi = g[0];
-                    let (mut a, mut b, mut c) = (
-                        g[1] | (hi << 2 & 0xC0),
-                        g[2] | (hi << 4 & 0xC0),
-                        g[3] | (hi << 6 & 0xC0),
-                    );
-                    sum.c1 = sum.c1.rotate_left(1);
-                    let carry = sum.c1 & 1;
-                    a ^= sum.c1;
-                    let t = u16::from(sum.c3) + u16::from(a) + u16::from(carry);
-                    sum.c3 = t as u8;
-                    b ^= sum.c3;
-                    let t2 = u16::from(sum.c2) + u16::from(b) + (t >> 8);
-                    sum.c2 = t2 as u8;
-                    c ^= sum.c2;
-                    let t3 = u16::from(sum.c1) + u16::from(c) + (t2 >> 8);
-                    sum.c1 = t3 as u8;
-                    data.extend_from_slice(&[a, b, c]);
-                }
-                let hi = enc[696];
-                let (mut a, mut b) = (enc[697] | (hi << 2 & 0xC0), enc[698] | (hi << 4 & 0xC0));
-                sum.c1 = sum.c1.rotate_left(1);
-                let carry = sum.c1 & 1;
-                a ^= sum.c1;
-                let t = u16::from(sum.c3) + u16::from(a) + u16::from(carry);
-                sum.c3 = t as u8;
-                b ^= sum.c3;
-                let t2 = u16::from(sum.c2) + u16::from(b) + (t >> 8);
-                sum.c2 = t2 as u8;
-                data.extend_from_slice(&[a, b]);
-                assert_eq!(data.len(), 524);
-                // The stored checksum is c3, c2, c1 (the ROM compares in that order).
-                let end = &enc[699..703];
-                assert_eq!(end[1], sum.c3 & 0x3F, "checksum c3");
-                assert_eq!(end[2], sum.c2 & 0x3F, "checksum c2");
-                assert_eq!(end[3], sum.c1 & 0x3F, "checksum c1");
+            assert_eq!(found.len(), count, "every sector of track {track} found");
+            let first = first_block(track, 2) + usize::from(side) * count;
+            for f in found {
+                let block = first + usize::from(f.sector);
                 assert_eq!(
-                    end[0],
-                    (sum.c3 & 0xC0) >> 2 | (sum.c2 & 0xC0) >> 4 | (sum.c1 & 0xC0) >> 6
+                    f.data,
+                    &image[block * 512..block * 512 + 512],
+                    "track {track} sector {}",
+                    f.sector
                 );
-                let first = first_block(track, 2) + side as usize * count + sector;
-                assert_eq!(
-                    &data[TAG_BYTES..TAG_BYTES + 512],
-                    &image[first * 512..first * 512 + 512],
-                    "track {track} sector {sector}"
-                );
-                found[sector] = true;
-                i = j + 4;
             }
-            assert!(
-                found.iter().all(|&f| f),
-                "every sector of track {track} found"
-            );
         }
+    }
+
+    #[test]
+    fn applying_an_unchanged_track_changes_nothing_and_a_damaged_sector_is_a_change_only_if_it_decodes()
+     {
+        let image = test_image();
+        let mut copy = image.clone();
+        let bits = build_track(&image, 2, 5, 0);
+        assert!(apply_track(&mut copy, 2, 5, 0, &bits).is_empty());
+        assert_eq!(copy, image);
+        // A track built from a modified image applies the modification, to that block only.
+        let mut edited = image.clone();
+        let block = first_block(5, 2) + 3;
+        edited[block * 512 + 100] ^= 0x5A;
+        let bits = build_track(&edited, 2, 5, 0);
+        assert_eq!(apply_track(&mut copy, 2, 5, 0, &bits), vec![block]);
+        assert_eq!(copy, edited);
+        // Flip a bit inside that sector's data field in the stream: the checksum fails and the old
+        // data is kept.
+        let mut bad = bits.clone();
+        let mut hits = 0;
+        let mut i = 0;
+        // Find the data field mark's bit position for sector 3 by searching the stream.
+        let marker = [0xD5u8, 0xAA, 0xAD];
+        let mut positions = Vec::new();
+        while i + 40 < bad.len() {
+            if (0..24).all(|k| bad[i + k] == (marker[k / 8] >> (7 - k % 8) & 1 != 0)) {
+                positions.push(i);
+                i += 24;
+            } else {
+                i += 1;
+            }
+        }
+        assert_eq!(positions.len(), 12);
+        for &p in &positions {
+            // The first data-field byte after the mark names the sector.
+            let mut v = 0u8;
+            for k in 0..8 {
+                v = v << 1 | u8::from(bad[p + 24 + k]);
+            }
+            if gcr_value(v) == Some(3) {
+                bad[p + 24 + 8 * 100 + 3] ^= true;
+                hits += 1;
+            }
+        }
+        assert_eq!(hits, 1);
+        let mut target = image.clone();
+        assert!(
+            apply_track(&mut target, 2, 5, 0, &bad)
+                .iter()
+                .all(|&b| b != block)
+        );
+        assert_eq!(
+            &target[block * 512..block * 512 + 512],
+            &image[block * 512..block * 512 + 512]
+        );
+    }
+
+    #[test]
+    fn sectors_for_another_track_or_side_are_ignored() {
+        let image = test_image();
+        let bits = build_track(&image, 2, 5, 0);
+        assert!(decode_track(&bits, 2, 6, 0).is_empty(), "wrong track");
+        assert!(decode_track(&bits, 2, 5, 1).is_empty(), "wrong side");
+        assert!(decode_track(&bits, 1, 5, 0).is_empty(), "wrong format byte");
+        assert!(decode_track(&[], 2, 5, 0).is_empty());
+        assert!(decode_data(&[0; 10]).is_none());
+        assert_eq!(gcr_value(0x96), Some(0));
+        assert_eq!(gcr_value(0x00), None);
     }
 }
