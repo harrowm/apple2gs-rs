@@ -705,7 +705,8 @@ impl eframe::App for App {
                 ticks = 0;
             }
         }
-        ticks = ticks.min((0.1 * clock::MASTER_HZ) as u64);
+        // A stalled frame must not run more than a second of emulated time at once.
+        ticks = ticks.min(clock::MASTER_HZ as u64);
 
         let mut capture: Option<bool> = None;
         // A click on a menu (or any egui widget drawn over the screen) must not capture the mouse.
@@ -815,14 +816,24 @@ impl eframe::App for App {
             // Max: run flat out for most of a frame (about 12 ms), in 1/60 s slices of emulated time.
             let started = std::time::Instant::now();
             let slice = (clock::MASTER_HZ / 60.0) as u64;
+            // Normal speed runs the whole frame at once; a fast setting (or Max) runs in slices until
+            // the 12 ms budget is spent, so the window stays responsive and the readout shows what
+            // the machine can really do.
+            let mut left = ticks;
             loop {
-                let n = if self.max_speed { slice } else { ticks };
+                let n = if self.max_speed {
+                    slice
+                } else {
+                    left.min(slice * 2)
+                };
+                left = left.saturating_sub(n);
                 if let Stop::Breakpoint(a) = self.gs.run_until(n, &self.breakpoints) {
                     self.paused = true;
                     self.status = format!("Breakpoint at ${a:06X}");
                     break;
                 }
-                if !self.max_speed || started.elapsed().as_millis() >= 12 {
+                let done = if self.max_speed { false } else { left == 0 };
+                if done || started.elapsed().as_millis() >= 12 {
                     break;
                 }
             }
