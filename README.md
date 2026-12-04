@@ -31,6 +31,8 @@ When the ROM works, the start-up screen says "ROM Version 3". Disk images can be
 cargo run --release -- roms/ROM3.bin disks/YourDisk.po
 ```
 
+`--floppy` also takes 5.25" images (`.dsk`, `.do`, `.po`, `.nib`, `.woz`) for Apple II software, read-only. The Input menu can turn the arrow keys into a joystick.
+
 The FTA demos Modulae and Nucleus run with `--floppy`; Nucleus needs 2 MB of RAM (Hardware > Memory). See
 `docs/compat.md`.
 
