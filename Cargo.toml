@@ -10,7 +10,7 @@ readme = "README.md"
 keywords = ["apple", "apple2gs", "emulator", "65816", "retro"]
 categories = ["emulators"]
 # The ROMs are Apple's: they are never published.
-exclude = [".github", "badges", "disks", "roms", "testdata", "scripts", "coverage-floors.txt", "plan.md", "CLAUDE.md", "rustfmt.toml"]
+exclude = [".github", ".cargo", "badges", "disks", "roms", "testdata", "scripts", "coverage-floors.txt", "plan.md", "CLAUDE.md", "rustfmt.toml"]
 
 [dependencies]
 m65c816 = { version = "0.2.1", features = ["serde"] }

@@ -1,0 +1,11 @@
+# Configuration for `cargo mutants` (see .github/workflows/mutants.yml, which runs it sharded).
+#
+# The window (src/bin) needs a display, and video.rs is pixel output that the tests cannot judge
+# one mutant at a time, so neither is mutated. The library is built without the window, as CI does.
+additional_cargo_args = ["--no-default-features"]
+exclude_globs = ["src/bin/**", "src/machine/video.rs"]
+
+# Mutants that cannot be told apart from the original code go here, each checked by hand, with the
+# line and column in the pattern so a real mutant on the same line is not hidden. Refresh the
+# numbers after code above them moves with `cargo mutants --list --re 'with \^'`.
+exclude_re = []

@@ -16,6 +16,8 @@ cargo is not on PATH in the Bash tool:
 cargo test
 cargo fmt --all --check && cargo clippy --all-targets -- -D warnings
 cargo run --release --example boot -- roms/ROM3.bin 2     # headless boot + text screen
+cargo mutants -f src/machine/clock.rs -j 2                 # mutation testing of one file (the full run is the
+                                                           # sharded GitHub workflow "Mutation testing")
 ```
 ROM 03 goes in `roms/ROM3.bin` (git-ignored, never committed or published). Tests needing it
 print SKIPPED; `REQUIRE_TEST_DATA=1` makes them fail.
