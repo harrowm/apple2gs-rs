@@ -471,7 +471,17 @@ impl App {
                         }
                     }
                     ui.separator();
-                    ui.checkbox(&mut self.integer_scaling, "Integer scaling");
+                    if ui
+                        .checkbox(&mut self.integer_scaling, "Integer scaling")
+                        .changed()
+                        && self.integer_scaling
+                    {
+                        // Snapping down to a whole step: shrink the window to fit the picture.
+                        let scale = self.display_scale.floor().max(1.0);
+                        let [w, h] = window_size(scale, self.chrome);
+                        ui.ctx()
+                            .send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(w, h)));
+                    }
                     let mut full = self.fullscreen;
                     if ui.checkbox(&mut full, "Full screen (F11)").changed() {
                         self.fullscreen = full;
