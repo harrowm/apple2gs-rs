@@ -84,6 +84,10 @@ pub struct Gs {
     /// The image last put in the 3.5" drive, as it was before the program ran. Some demos eject their
     /// own disk once loaded; a power cycle puts it back, as the user would.
     floppy35: Option<Vec<u8>>,
+    /// The 3.5" image's file, and where its block data starts (0, or a 2IMG header's length).
+    /// Blocks the guest writes go straight to it; with no file or no permission the disk is
+    /// write-protected.
+    floppy35_file: Option<(std::path::PathBuf, u64)>,
     /// The same for the two 5.25" drives: the file's bytes and its extension.
     floppy525: [Option<(Vec<u8>, String)>; 2],
     /// Print each firmware-level disk call to stderr (set by the `DISK_TRACE` environment variable).
@@ -102,6 +106,7 @@ impl Gs {
             cpu: Cpu::new(),
             hw: Hw::new(rom, ram_kb)?,
             floppy35: None,
+            floppy35_file: None,
             floppy525: [None, None],
             disk_trace: std::env::var_os("DISK_TRACE").is_some(),
         };
@@ -127,6 +132,9 @@ impl Gs {
     pub fn power_cycle(&mut self) {
         if let Some(image) = self.floppy35.clone() {
             self.hw.iwm.insert35(0, image);
+            if let Some(disk) = self.hw.iwm.drives[0].disk.as_mut() {
+                disk.protected = self.floppy35_file.is_none();
+            }
         }
         for (n, f) in self.floppy525.clone().into_iter().enumerate() {
             if let Some((bytes, ext)) = f
@@ -147,6 +155,9 @@ impl Gs {
         }
         let cycles = self.cpu.step(&mut self.hw);
         self.hw.raster_to(self.hw.time);
+        if self.hw.iwm.has_changes() {
+            self.persist_floppy35();
+        }
         cycles
     }
 
@@ -159,13 +170,51 @@ impl Gs {
         self.hw.smartport.load(path, writable)
     }
 
-    /// Put a 400K/800K block image in 3.5" drive 1 of the IWM (read-only for now), so the ROM's own
-    /// driver reads it. Call before reset.
+    /// Write the blocks the guest has just written to the 3.5" drive out to the image file, and keep
+    /// the power-cycle copy in step. If the file cannot be written the disk becomes write-protected.
+    fn persist_floppy35(&mut self) {
+        use std::io::{Seek, SeekFrom, Write};
+        let changed = self.hw.iwm.take_changed35();
+        let result = (|| -> std::io::Result<()> {
+            let Some((path, offset)) = &self.floppy35_file else {
+                return Ok(());
+            };
+            let mut file = std::fs::OpenOptions::new().write(true).open(path)?;
+            for (block, data) in &changed {
+                file.seek(SeekFrom::Start(offset + *block as u64 * 512))?;
+                file.write_all(data)?;
+            }
+            Ok(())
+        })();
+        if let Some(image) = self.floppy35.as_mut() {
+            for (block, data) in &changed {
+                if let Some(dest) = image.get_mut(block * 512..block * 512 + 512) {
+                    dest.copy_from_slice(data);
+                }
+            }
+        }
+        if result.is_err() {
+            if let Some(disk) = self.hw.iwm.drives[0].disk.as_mut() {
+                disk.protected = true;
+            }
+            self.floppy35_file = None;
+        }
+    }
+
+    /// Put a 400K/800K block image in 3.5" drive 1 of the IWM, so the ROM's own driver reads it.
+    /// Writes go through to the file; if it cannot be opened for writing the disk is write-protected.
+    /// Call before reset.
     pub fn insert_disk35(&mut self, path: &std::path::Path) -> Result<(), String> {
         let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+        let offset = smartport::image_data_offset(&bytes);
         let data = smartport::parse_image(bytes).map_err(|e| format!("{e:?}"))?;
         let len = data.len();
+        let writable = std::fs::OpenOptions::new().write(true).open(path).is_ok();
         if self.hw.iwm.insert35(0, data.clone()) {
+            if let Some(disk) = self.hw.iwm.drives[0].disk.as_mut() {
+                disk.protected = !writable;
+            }
+            self.floppy35_file = writable.then(|| (path.to_path_buf(), offset));
             self.floppy35 = Some(data);
             Ok(())
         } else {
@@ -585,5 +634,56 @@ mod tests {
         assert!(gs.hw.time > t, "internal cycles take time");
         assert!(!Bus::take_nmi_edge(&mut gs.hw));
         assert!(!Bus::irq_asserted(&mut gs.hw));
+    }
+
+    /// A 3.5" write seen by the IWM reaches the image file, the power-cycle copy and the drive's
+    /// own copy; a file that cannot be written leaves the disk write-protected.
+    #[test]
+    fn blocks_written_to_the_3_5_inch_drive_are_saved_to_its_file() {
+        let dir = std::env::temp_dir().join(format!("a2gs-w35-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("d.po");
+        std::fs::write(&path, vec![0u8; 819_200]).unwrap();
+        let mut gs = gs_running(&[0xEA]);
+        gs.insert_disk35(&path).unwrap();
+        assert!(gs.hw.iwm.drives[0].status(0x06, 0), "writable");
+        // Lay a changed block's track down as the ROM would, then end the write.
+        let mut edited = vec![0u8; 819_200];
+        edited[5 * 512 + 3] = 0x99;
+        let bits = gcr35::build_track(&edited, 2, 0, 0);
+        let drive = &mut gs.hw.iwm.drives[0];
+        drive.control(0x08, 0);
+        for (i, chunk) in bits.chunks(8).enumerate() {
+            let byte = chunk.iter().fold(0u8, |a, &b| a << 1 | u8::from(b));
+            drive.write_byte(1_000 + i as u64 * 232, byte);
+        }
+        drive.flush();
+        assert!(gs.hw.iwm.has_changes());
+        gs.step();
+        let file = std::fs::read(&path).unwrap();
+        assert_eq!(file[5 * 512 + 3], 0x99, "the file has it");
+        assert_eq!(file.len(), 819_200);
+        assert_eq!(gs.floppy35.as_ref().unwrap()[5 * 512 + 3], 0x99);
+        gs.power_cycle();
+        assert_eq!(
+            gs.hw.iwm.drives[0].disk.as_ref().unwrap().data[5 * 512 + 3],
+            0x99,
+            "a power cycle keeps what was written"
+        );
+        // A file that cannot be opened for writing: protected.
+        let mut perms = std::fs::metadata(&path).unwrap().permissions();
+        perms.set_readonly(true);
+        std::fs::set_permissions(&path, perms).unwrap();
+        let mut gs = gs_running(&[0xEA]);
+        gs.insert_disk35(&path).unwrap();
+        // (root can write to read-only files, so only check where the open really fails)
+        if std::fs::OpenOptions::new().write(true).open(&path).is_err() {
+            assert!(!gs.hw.iwm.drives[0].status(0x06, 0), "protected");
+        }
+        let mut perms = std::fs::metadata(&path).unwrap().permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        perms.set_readonly(false);
+        std::fs::set_permissions(&path, perms).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

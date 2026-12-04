@@ -182,6 +182,16 @@ impl Iwm {
         self.drives.iter().any(|d| d.disk.is_some())
     }
 
+    /// Have the 3.5" drives decoded any written blocks that nobody has collected yet?
+    pub fn has_changes(&self) -> bool {
+        self.drives.iter().any(Drive35::has_changes)
+    }
+
+    /// Collect the blocks written to 3.5" drive 1 (the one the emulator keeps a file for).
+    pub fn take_changed35(&mut self) -> Vec<(usize, Vec<u8>)> {
+        self.drives[0].take_changed()
+    }
+
     /// Run the read shifter up to `now`, shifting in the bits that passed under the head.
     fn run_reader(&mut self, now: u64) {
         let d = self.drive2 as usize;

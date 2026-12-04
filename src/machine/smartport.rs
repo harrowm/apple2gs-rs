@@ -94,7 +94,7 @@ pub enum ImageError {
 }
 
 /// Where the block data starts in an image file: after the header of a 2IMG, else at the start.
-fn image_data_offset(bytes: &[u8]) -> u64 {
+pub fn image_data_offset(bytes: &[u8]) -> u64 {
     if bytes.len() >= 64 && &bytes[0..4] == b"2IMG" {
         u64::from(u32::from_le_bytes(bytes[24..28].try_into().unwrap()))
     } else {

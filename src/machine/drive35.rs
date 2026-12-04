@@ -156,6 +156,11 @@ impl Drive35 {
         self.changed.extend(blocks);
     }
 
+    /// Are there decoded writes waiting to be collected?
+    pub fn has_changes(&self) -> bool {
+        !self.changed.is_empty()
+    }
+
     /// The blocks written since the last call, with their new contents.
     pub fn take_changed(&mut self) -> Vec<(usize, Vec<u8>)> {
         let blocks = std::mem::take(&mut self.changed);
