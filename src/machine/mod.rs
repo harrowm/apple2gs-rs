@@ -734,4 +734,106 @@ mod tests {
         std::fs::set_permissions(&path, perms).unwrap();
         std::fs::remove_dir_all(&dir).ok();
     }
+
+    #[test]
+    fn tracks_written_to_the_5_25_inch_drive_are_saved_to_its_file() {
+        let dir = std::env::temp_dir().join(format!("a2gs-w525-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("d.dsk");
+        std::fs::write(&path, vec![0u8; gcr525::DISK_BYTES]).unwrap();
+        let mut gs = gs_running(&[0xEA]);
+        gs.insert_disk525(&path, 0).unwrap();
+        assert!(!gs.hw.iwm.drives525[0].write_protected(), "writable");
+        // Lay track 0 down with logical sector 5 changed, a byte every 8 bit cells, then end the write.
+        let mut edited = vec![0u8; gcr525::DISK_BYTES];
+        edited[5 * 256 + 7] = 0x99;
+        let bits = gcr525::build_track(&edited, gcr525::Order::Dos, 0, 254);
+        let drive = &mut gs.hw.iwm.drives525[0];
+        for (i, chunk) in bits.chunks(8).enumerate() {
+            let byte = chunk.iter().fold(0u8, |a, &b| a << 1 | u8::from(b)) << (8 - chunk.len());
+            drive.write_byte(1_000 + i as u64 * 458, byte);
+        }
+        drive.flush();
+        assert!(gs.hw.iwm.has_changes());
+        gs.step();
+        let file = std::fs::read(&path).unwrap();
+        assert_eq!(file[5 * 256 + 7], 0x99, "the file has it");
+        assert_eq!(file.len(), gcr525::DISK_BYTES);
+        assert_eq!(gs.floppy525[0].as_ref().unwrap().0[5 * 256 + 7], 0x99);
+        // A power cycle puts the disk back as it was written, still writable.
+        gs.power_cycle();
+        assert!(!gs.hw.iwm.drives525[0].write_protected());
+        // A file that can no longer be written to: the disk turns write-protected and the file is dropped.
+        gs.floppy525_file[0] = Some(dir.clone());
+        let drive = &mut gs.hw.iwm.drives525[0];
+        for (i, chunk) in bits.chunks(8).enumerate() {
+            let byte = chunk.iter().fold(0u8, |a, &b| a << 1 | u8::from(b)) << (8 - chunk.len());
+            drive.write_byte(1_000_000 + i as u64 * 458, byte);
+        }
+        drive.flush();
+        gs.step();
+        assert!(gs.hw.iwm.drives525[0].write_protected());
+        assert!(gs.floppy525_file[0].is_none());
+        // Without a file, a power cycle leaves the disk write-protected.
+        gs.power_cycle();
+        assert!(gs.hw.iwm.drives525[0].write_protected());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_3_5_inch_disk_without_a_file_is_protected_after_a_power_cycle() {
+        let mut gs = gs_running(&[0xEA]);
+        gs.floppy35 = Some(vec![0u8; 819_200]);
+        gs.power_cycle();
+        assert!(!gs.hw.iwm.drives[0].status(0x06, 0), "protected");
+    }
+
+    #[test]
+    fn a_3_5_inch_file_that_cannot_be_written_protects_the_disk() {
+        let dir = std::env::temp_dir().join(format!("a2gs-w35e-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("e.po");
+        std::fs::write(&path, vec![0u8; 819_200]).unwrap();
+        let mut gs = gs_running(&[0xEA]);
+        gs.insert_disk35(&path).unwrap();
+        gs.floppy35_file = Some((dir.clone(), 0)); // a folder cannot be opened for writing
+        let mut edited = vec![0u8; 819_200];
+        edited[9] = 1;
+        let bits = gcr35::build_track(&edited, 2, 0, 0);
+        let drive = &mut gs.hw.iwm.drives[0];
+        drive.control(0x08, 0);
+        for (i, chunk) in bits.chunks(8).enumerate() {
+            let byte = chunk.iter().fold(0u8, |a, &b| a << 1 | u8::from(b));
+            drive.write_byte(1_000 + i as u64 * 232, byte);
+        }
+        drive.flush();
+        gs.step();
+        assert!(gs.floppy35_file.is_none());
+        assert!(!gs.hw.iwm.drives[0].status(0x06, 0), "protected");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_written_5_25_inch_track_with_no_file_still_updates_the_power_cycle_copy() {
+        let dir = std::env::temp_dir().join(format!("a2gs-w525n-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("n.dsk");
+        std::fs::write(&path, vec![0u8; gcr525::DISK_BYTES]).unwrap();
+        let mut gs = gs_running(&[0xEA]);
+        gs.insert_disk525(&path, 0).unwrap();
+        gs.floppy525_file[0] = None;
+        let mut edited = vec![0u8; gcr525::DISK_BYTES];
+        edited[1] = 7;
+        let bits = gcr525::build_track(&edited, gcr525::Order::Dos, 0, 254);
+        let drive = &mut gs.hw.iwm.drives525[0];
+        for (i, chunk) in bits.chunks(8).enumerate() {
+            let byte = chunk.iter().fold(0u8, |a, &b| a << 1 | u8::from(b)) << (8 - chunk.len());
+            drive.write_byte(1_000 + i as u64 * 458, byte);
+        }
+        drive.flush();
+        gs.step();
+        assert_eq!(gs.floppy525[0].as_ref().unwrap().0[1], 7);
+        assert_eq!(std::fs::read(&path).unwrap()[1], 0, "the file is untouched");
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }

@@ -175,4 +175,53 @@ mod tests {
         }
         assert_eq!(d.half_track(), LAST_HALF_TRACK);
     }
+
+    fn flat_disk(bits: Vec<bool>, with_data: bool) -> Disk525 {
+        Disk525 {
+            tracks: vec![bits],
+            quarter: vec![with_data.then_some(0); 160],
+            write_protected: false,
+            format: crate::machine::gcr525::Format::Other,
+        }
+    }
+
+    #[test]
+    fn the_track_number_is_half_the_half_track() {
+        let mut d = Drive525::default();
+        for p in [1, 2, 3, 0] {
+            d.set_phases(&phases(p));
+        }
+        assert_eq!((d.half_track(), d.track()), (4, 2));
+    }
+
+    #[test]
+    fn writes_with_nowhere_to_go_are_ignored() {
+        let mut d = Drive525::default();
+        d.write_byte(0, 0xFF); // no disk
+        d.flush();
+        assert!(!d.has_changes());
+        d.insert(flat_disk(vec![false; 400], false));
+        d.write_byte(0, 0xFF); // a half-track with no data
+        d.insert(flat_disk(Vec::new(), true));
+        d.write_byte(0, 0xFF); // an empty track
+        d.flush();
+        assert!(!d.has_changes());
+        assert!(d.take_changed().is_empty());
+    }
+
+    #[test]
+    fn a_byte_ten_cells_late_leaves_two_zero_bits() {
+        let mut d = Drive525::default();
+        d.insert(flat_disk(vec![true; 200], true));
+        d.write_byte(0, 0xFF);
+        let late = 10 * BIT_TICKS_X1000 / 1000 + 1;
+        d.write_byte(late, 0xFF);
+        let bits = d.track_bits();
+        assert!(bits[..8].iter().all(|&b| b), "first byte");
+        assert!(!bits[8] && !bits[9], "the self-sync gap");
+        assert!(bits[10..18].iter().all(|&b| b), "second byte");
+        // A byte far later starts where the clock says, with the old bits left alone.
+        d.write_byte(100 * BIT_TICKS_X1000 / 1000 + 1, 0x00);
+        assert!(d.track_bits()[100..108].iter().all(|&b| !b));
+    }
 }

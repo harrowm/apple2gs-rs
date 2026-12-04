@@ -718,4 +718,51 @@ mod tests {
         };
         assert!(other.file_pieces(0, 0).is_empty());
     }
+
+    fn bits_of(bytes: &[u8]) -> Vec<bool> {
+        bytes
+            .iter()
+            .flat_map(|b| (0..8).rev().map(move |i| b >> i & 1 != 0))
+            .collect()
+    }
+
+    /// Sync bytes, an address field for track 0 sector 0, then `after`.
+    fn track_with_address_field(after: &[u8]) -> Vec<bool> {
+        let four = |v: u8| [v >> 1 | 0xAA, v | 0xAA];
+        let mut bytes = vec![0xFF; 8];
+        bytes.extend([0xD5, 0xAA, 0x96]);
+        for v in [254, 0, 0, 254] {
+            bytes.extend(four(v));
+        }
+        bytes.extend([0xDE, 0xAA, 0xEB]);
+        bytes.extend(after);
+        bits_of(&bytes)
+    }
+
+    #[test]
+    fn an_address_field_without_a_good_data_field_finds_nothing() {
+        // No data field at all.
+        assert!(decode_track(&track_with_address_field(&[0xFF; 100]), 0).is_empty());
+        // A data field of bytes that are not disk nibbles.
+        let mut bad = vec![0xFF; 6];
+        bad.extend([0xD5, 0xAA, 0xAD]);
+        bad.extend([0x80; 343]);
+        assert!(decode_track(&track_with_address_field(&bad), 0).is_empty());
+        // A data field of valid nibbles whose checksum is wrong.
+        let mut sum = vec![0xFF; 6];
+        sum.extend([0xD5, 0xAA, 0xAD]);
+        sum.extend([WRITE_TABLE[0]; 342]);
+        sum.push(WRITE_TABLE[1]);
+        assert!(decode_track(&track_with_address_field(&sum), 0).is_empty());
+        // The same with the right checksum is a sector of zeros.
+        let mut good = sum.clone();
+        *good.last_mut().unwrap() = WRITE_TABLE[0];
+        assert_eq!(decode_track(&track_with_address_field(&good), 0).len(), 1);
+    }
+
+    #[test]
+    fn a_track_that_is_not_on_the_disk_has_no_file_pieces() {
+        let disk = Disk525::from_sectors(&vec![0u8; DISK_BYTES], Order::Dos).unwrap();
+        assert!(disk.file_pieces(99, 0).is_empty());
+    }
 }

@@ -516,4 +516,58 @@ mod tests {
         assert_eq!(gcr_value(0x96), Some(0));
         assert_eq!(gcr_value(0x00), None);
     }
+
+    fn bits_of(bytes: &[u8]) -> Vec<bool> {
+        bytes
+            .iter()
+            .flat_map(|b| (0..8).rev().map(move |i| b >> i & 1 != 0))
+            .collect()
+    }
+
+    /// An address field for track 2, side 0, sector 0 of a single-sided disk, then `after`.
+    fn track_with_header(after: &[u8]) -> Vec<bool> {
+        let v = [2u8, 0, 0, 0x02];
+        let mut bytes = vec![0xFF; 8];
+        bytes.extend([0xD5, 0xAA, 0x96]);
+        bytes.extend(v.iter().map(|&x| GCR[usize::from(x)]));
+        bytes.push(GCR[usize::from(v[0] ^ v[1] ^ v[2] ^ v[3])]);
+        bytes.extend([0xDE, 0xAA]);
+        bytes.extend(after);
+        bits_of(&bytes)
+    }
+
+    #[test]
+    fn unusable_headers_and_data_fields_are_skipped() {
+        // A header byte that is not a disk byte.
+        let mut bits = bits_of(&[
+            0xFF, 0xD5, 0xAA, 0x96, 0x80, 0x80, 0x80, 0x80, 0x80, 0xFF, 0xFF,
+        ]);
+        bits.extend(vec![true; 64]);
+        assert!(decode_track(&bits, 1, 2, 0).is_empty());
+        // A good header and no data field.
+        assert!(decode_track(&track_with_header(&[0xFF; 80]), 1, 2, 0).is_empty());
+        // A data field that names another sector.
+        let mut other = vec![0xFF; 6];
+        other.extend([0xD5, 0xAA, 0xAD, GCR[5]]);
+        other.extend([GCR[0]; 702]);
+        assert!(decode_track(&track_with_header(&other), 1, 2, 0).is_empty());
+        // The right sector number but a bad checksum.
+        let mut bad = vec![0xFF; 6];
+        bad.extend([0xD5, 0xAA, 0xAD, GCR[0]]);
+        bad.extend([GCR[0]; 698]);
+        bad.extend([GCR[1]; 4]);
+        assert!(decode_track(&track_with_header(&bad), 1, 2, 0).is_empty());
+    }
+
+    #[test]
+    fn tracks_outside_the_disk_build_nothing_and_short_images_take_no_blocks() {
+        let image = vec![0u8; 400 * 1024];
+        assert!(build_track(&image, 1, TRACKS, 0).is_empty());
+        assert!(build_track(&image, 1, 0, 1).is_empty());
+        let mut edited = image.clone();
+        edited[3] = 9;
+        let bits = build_track(&edited, 1, 0, 0);
+        let mut short = vec![0u8; 100];
+        assert!(apply_track(&mut short, 1, 0, 0, &bits).is_empty());
+    }
 }

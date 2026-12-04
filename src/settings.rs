@@ -233,4 +233,22 @@ mod tests {
         }
         let _ = Settings::load();
     }
+
+    #[test]
+    fn the_battery_ram_file_sits_beside_the_settings() {
+        if let Some(p) = Settings::bram_path() {
+            assert!(p.ends_with("bram.bin"));
+            assert_eq!(p.parent(), Settings::path().unwrap().parent());
+        }
+    }
+
+    #[test]
+    fn saving_where_the_folder_cannot_be_made_is_an_error() {
+        let file = std::env::temp_dir().join(format!("a2gs-set-{}", std::process::id()));
+        std::fs::write(&file, b"x").unwrap();
+        // The settings file's folder would be a regular file.
+        let err = Settings::default().save_to(Some(file.join("sub").join("settings.json")));
+        assert!(err.is_err());
+        std::fs::remove_file(&file).ok();
+    }
 }
