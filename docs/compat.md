@@ -139,3 +139,11 @@ ADB responses now arrive after a delay (about 0.5 ms, then 0.1 ms per byte): wit
 interrupt handler took it from the polling read that was about to collect it, and the test crashed.
 
 The External Serial Ports Test asks whether a loopback cable is fitted; there is no real serial port, so answer N (or skip it).
+
+Disk Port Test: it creates, writes, reads and deletes a `testfile` on every writable ProDOS volume it finds, so it needs a
+second disk. The 3.5" drives of the IWM are read-only in the emulator, so the volumes must be slot-7 (SmartPort) disks:
+boot the diagnostic as the first disk on the command line and add a blank volume as the second (`cargo run --release
+--example mkblank -- blank.po BLANK 1600`), e.g. `apple2gs roms/ROM3.bin diag.po blank.po`, answer Y at the prompt, and the
+test passes. Booted from the 3.5" drive with no other disk it fails: it deletes the boot disk's own unit from the ProDOS
+device list, finds nothing else, and the prompt's Y has nothing to test. It briefly writes `testfile` to the diagnostic
+image itself, so use a copy. A 3.5" drive 2 that can be written would also work; that needs IWM write support.
