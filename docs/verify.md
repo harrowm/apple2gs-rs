@@ -49,3 +49,6 @@ first byte as X, which is what `adb.rs` follows.
 - AN3 is set after reset (double hi-res off until a program clears it).
 
 - Game port: paddle timer 24 us + 11 us per unit is the usual figure; check against a program that calibrates it.
+
+- NTSC colour: subcarrier phase, saturation and the one-dot double hi-res delay are matched by eye to recordings, not
+  derived from the IIGS or //e video circuits. Compare more screens, and check how a real IIGS RGB monitor differs.

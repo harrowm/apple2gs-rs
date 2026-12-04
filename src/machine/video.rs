@@ -22,6 +22,8 @@ use super::memory::Hw;
 pub const WIDTH: usize = 640;
 pub const HEIGHT: usize = 400;
 const APPLE_X: usize = 40;
+/// Dots by which double hi-res lags hi-res on a composite monitor. *(verify)*
+const DHR_DELAY: usize = 1;
 const APPLE_Y: usize = 8;
 
 /// The sixteen Apple II colours as the IIGS makes them, `0xRRGGBB` (Hardware Reference table 4-3).
@@ -426,12 +428,32 @@ impl Hw {
         // become the violet and green of the other byte half. Prince of Persia switches AN3 to
         // make the screen change colour. *(verify on a real IIGS: this is the //e behaviour)*
         let ignore_shift = !self.sw.an[3] && !self.sw.col80;
+        let mut dots = [false; 560];
         for col in 0..40 {
             let b = self.mega(false, addr + col);
             shifted[col] = b & 0x80 != 0 && !ignore_shift;
+            // On a composite monitor each pixel is two dots, and a byte with its high bit set is
+            // delayed by one dot (the previous dot's level is held for that one dot).
+            let base = col * 14;
+            if shifted[col] && base > 0 {
+                dots[base] = dots[base - 1];
+            }
+            for bit in 0..7 {
+                let lit = b >> bit & 1 != 0;
+                for half in 0..2 {
+                    let at = base + bit * 2 + half + usize::from(shifted[col]);
+                    if at < 560 {
+                        dots[at] = lit;
+                    }
+                }
+            }
             for bit in 0..7 {
                 on[col * 7 + bit] = b >> bit & 1 != 0;
             }
+        }
+        if self.ntsc {
+            *row = super::ntsc::decode_line(&dots);
+            return;
         }
         for x in 0..280 {
             let colour = if !on[x] {
@@ -462,6 +484,13 @@ impl Hw {
                 bits[col * 14 + bit] = aux >> bit & 1 != 0;
                 bits[col * 14 + 7 + bit] = main >> bit & 1 != 0;
             }
+        }
+        if self.ntsc {
+            // Double hi-res dots reach the composite signal one dot later than hi-res dots do.
+            let mut late = [false; 560];
+            late[DHR_DELAY..].copy_from_slice(&bits[..560 - DHR_DELAY]);
+            *row = super::ntsc::decode_line(&late);
+            return;
         }
         for group in 0..140 {
             let g = &bits[group * 4..group * 4 + 4];
@@ -636,6 +665,49 @@ mod tests {
     /// Screen position of Apple II line `line` (0-191), pixel `x` (0-559).
     fn apple_px(f: &Frame, x: usize, line: usize) -> u32 {
         f.pixel(APPLE_X + x, APPLE_Y + line * 2)
+    }
+
+    /// Hue class of an `0xRRGGBB` colour: which of red, green, blue is strongest.
+    fn strongest(c: u32) -> char {
+        let (r, g, b) = ((c >> 16) & 255, (c >> 8) & 255, c & 255);
+        if g > r && g > b {
+            'g'
+        } else if b > g && r > g {
+            'v' // violet: red and blue over green
+        } else if b > r {
+            'b'
+        } else {
+            'o' // orange: red over blue
+        }
+    }
+
+    #[test]
+    fn composite_colour_gives_the_four_hires_hues_and_white_for_adjacent_pixels() {
+        let mut h = hw();
+        h.sw.text = false;
+        h.sw.hires = true;
+        h.ntsc = true;
+        // Lone pixels: x = 0 (even) and 7 (odd) unshifted, 14 (even) and 21 (odd) shifted.
+        h.slow_ram[0x2000] = 0b0000_0001;
+        h.slow_ram[0x2001] = 0b0000_0001;
+        h.slow_ram[0x2002] = 0b1000_0001;
+        h.slow_ram[0x2003] = 0b1000_0001;
+        h.slow_ram[0x2004] = 0b0111_1111; // seven adjacent pixels
+        let f = h.render_frame(false);
+        assert_eq!(
+            strongest(apple_px(&f, 1, 0)),
+            'v',
+            "even, unshifted: violet"
+        );
+        assert_eq!(strongest(apple_px(&f, 15, 0)), 'g', "odd, unshifted: green");
+        assert_eq!(strongest(apple_px(&f, 30, 0)), 'b', "even, shifted: blue");
+        assert_eq!(strongest(apple_px(&f, 44, 0)), 'o', "odd, shifted: orange");
+        let mid = apple_px(&f, 63, 0);
+        let (r, g, b) = ((mid >> 16) & 255, (mid >> 8) & 255, mid & 255);
+        assert!(
+            r > 200 && g > 200 && b > 200,
+            "a run of lit pixels is white: {mid:06X}"
+        );
     }
 
     #[test]

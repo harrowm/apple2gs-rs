@@ -18,6 +18,7 @@ pub mod interrupts;
 mod io;
 pub mod iwm;
 pub mod memory;
+pub mod ntsc;
 pub mod rtc;
 pub mod scc;
 pub mod smartport;

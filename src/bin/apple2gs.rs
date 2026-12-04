@@ -93,6 +93,7 @@ impl App {
             muted: self.muted,
             integer_scaling: self.integer_scaling,
             mouse_speed: self.mouse_speed,
+            ntsc: self.gs.hw.ntsc,
         }
     }
 
@@ -402,6 +403,11 @@ impl App {
                         self.paused = false;
                         ui.close();
                     }
+                    ui.checkbox(&mut self.gs.hw.ntsc, "NTSC colour (composite artifacts)")
+                        .on_hover_text(
+                            "Draw hi-res and double hi-res as a composite colour monitor does: \
+                             dithered dots blend into new colours. Off: plain RGB colours.",
+                        );
                     ui.menu_button("Memory", |ui| {
                         // 256 KB: ROM 00/01 base. 1 MB: ROM 03 base. Up to 4 MB more on a memory
                         // card gives 5 MB; the architecture allows 8 MB of fast RAM.
@@ -903,6 +909,7 @@ fn main() -> eframe::Result<()> {
     let (settings, settings_problem) = Settings::load();
     let mut gs = Gs::new(rom.clone(), settings.ram_kb)
         .unwrap_or_else(|_| Gs::new(rom, 1024).expect("ROM size"));
+    gs.hw.ntsc = settings.ntsc;
     let mut floppy_name = None;
     let mut floppy525_names: [Option<String>; 2] = [None, None];
     while let Some(path) = args.next() {

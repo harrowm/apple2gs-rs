@@ -177,3 +177,11 @@ reset. This is the //e behaviour reported by others; the IIGS's own is unverifie
 D28: The game port is a `GamePort` of four axis timers (about 24 us plus 11 us per unit, so 2.8 ms full scale) started
 by `$C070`, and four buttons. Buttons 0 and 1 are ORed with the Open Apple/Option key inputs, as on the machine. With
 no joystick connected axes read as timed out (position 0). The UI maps arrow keys to axes 0 and 1 when asked.
+
+D29: NTSC colour (Hardware > "NTSC colour", on by default, saved in the settings). Hi-res and double hi-res are decoded
+from their dot stream the way a composite monitor does it (`ntsc.rs`): average four dots for brightness, multiply by the
+colour subcarrier for the two colour axes, convert YIQ to RGB. Artifact colours then come out of the maths: lone hi-res
+pixels are violet/green or blue/orange by column and high bit, runs are white, dithers blend. The hi-res high bit is a
+one-dot delay; double hi-res lags hi-res by one dot. Subcarrier phase was matched to the IIGS colour table's hues
+(about 25 degrees rms) and the double hi-res delay to a recording of Prince of Persia on an Apple II. Off gives the
+plain RGB colours. Lo-res and text are unchanged.

@@ -34,6 +34,8 @@ pub struct Settings {
     pub integer_scaling: bool,
     /// Mouse counts per host point of motion.
     pub mouse_speed: f32,
+    /// Show hi-res and double hi-res as a composite (NTSC) monitor does.
+    pub ntsc: bool,
 }
 
 impl Default for Settings {
@@ -46,6 +48,7 @@ impl Default for Settings {
             muted: false,
             integer_scaling: true,
             mouse_speed: 1.0,
+            ntsc: true,
         }
     }
 }
@@ -144,6 +147,7 @@ mod tests {
             speed: 500.0,
             volume: 3.0,
             mouse_speed: 0.0,
+            ntsc: true,
             ..Settings::default()
         }
         .sanitised();

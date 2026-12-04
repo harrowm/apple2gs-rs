@@ -94,6 +94,8 @@ pub struct Hw {
     pub rtc: super::rtc::Rtc,
     pub adb: super::adb::Adb,
     pub gameport: super::gameport::GamePort,
+    /// Show hi-res and double hi-res as a composite monitor does (artifact colour), not as plain RGB.
+    pub ntsc: bool,
     pub iwm: super::iwm::Iwm,
     pub smartport: super::smartport::SmartPort,
     pub sound: super::sound::Sound,
@@ -140,6 +142,7 @@ impl Hw {
             rtc: super::rtc::Rtc::default(),
             adb: super::adb::Adb::default(),
             gameport: super::gameport::GamePort::default(),
+            ntsc: false,
             iwm: super::iwm::Iwm::default(),
             smartport: super::smartport::SmartPort::default(),
             sound: super::sound::Sound::default(),
