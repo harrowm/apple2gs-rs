@@ -120,7 +120,7 @@ Run headless by typing keys at its menus. Passing (no failure screen): ROM Test,
 Serial Crystal and Serial Internal (the SCC's baud generator zero-count interrupt and local loopback, `scc.rs`), Main Logic Board RAM (about 205 s of emulated time; it crashed through an ADB interrupt until ADB answers were given a delay, see below), Sound Circuitry (the ROM's interrupt test needs a `$E0` read to flush events held for a disabled interrupt), Clock RAM (needed three RTC fixes: the chip stays selected between bytes, commands ignore their low two
 bits, and the seconds counter runs). Failing or incomplete:
 
-- Disk Port Test needs a ProDOS-formatted disk and a keypress; Video, Keyboard/Mouse and Memory Expansion tests not yet run.
+- Disk Port (see below), Memory Expansion (1.25, 1.5 or 2 MB card), Video, and the interactive Keyboard, Mouse and Joystick tests have been run and pass. The External Serial Ports Test needs a loopback cable: answer N.
 
 The window used to leave the any-key-down flag set forever and let a second key in one frame overwrite the first; both fixed.
 
