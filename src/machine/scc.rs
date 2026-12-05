@@ -322,4 +322,169 @@ mod tests {
         assert!(!scc.irq());
         assert_eq!(scc.ch[0].wr[14], 0, "a hardware reset clears the registers");
     }
+
+    #[test]
+    fn the_baud_period_uses_both_bytes_of_the_time_constant() {
+        let mut c = Channel::default();
+        c.wr[12] = 0x34;
+        c.wr[13] = 0x12;
+        c.wr[14] = 1;
+        // (time constant + 2) baud rate generator clocks of four master ticks each.
+        let period = (0x1234 + 2) * TICKS_PER_BRG_CLOCK;
+        assert_eq!(c.brg_period(), period);
+        c.advance(0);
+        assert_eq!(c.next_zero, period);
+        c.advance(period - 1);
+        assert!(!c.zero_count);
+        c.advance(period);
+        assert!(c.zero_count);
+    }
+
+    #[test]
+    fn the_generator_runs_only_while_wr14_bit_0_is_set() {
+        for (wr14, runs) in [
+            (0x00, false),
+            (0x01, true),
+            (0x02, false),
+            (0x03, true),
+            (0x10, false),
+        ] {
+            let mut c = Channel::default();
+            c.wr[12] = 1;
+            c.wr[14] = wr14;
+            c.advance(0);
+            c.advance(1_000);
+            assert_eq!(c.zero_count, runs, "WR14 = {wr14:02x}");
+            assert_eq!(c.next_zero != 0, runs, "WR14 = {wr14:02x}");
+        }
+    }
+
+    #[test]
+    fn missed_periods_are_skipped_and_the_next_zero_lands_on_the_period_grid() {
+        let mut c = Channel::default();
+        c.wr[12] = 8; // period (8 + 2) * 4 = 40
+        c.wr[14] = 1;
+        c.advance(100); // starts counting: the first zero is a period away
+        assert_eq!(c.next_zero, 140);
+        c.advance(139);
+        assert_eq!(c.next_zero, 140);
+        assert!(!c.zero_count);
+        c.advance(140); // exactly at zero: the next is one period later
+        assert_eq!(c.next_zero, 180);
+        assert!(c.zero_count);
+        c.advance(300); // 3.5 periods later: zeros at 180, 220 and 260 were missed
+        assert_eq!(c.next_zero, 340);
+    }
+
+    #[test]
+    fn a_zero_count_interrupts_only_when_wr15_bit_1_and_wr1_bit_0_both_allow_it() {
+        for (wr15, wr1, interrupts) in [
+            (0x00, 0x00, false),
+            (0x02, 0x00, false),
+            (0x00, 0x01, false),
+            (0x02, 0x01, true),
+        ] {
+            let mut c = Channel::default();
+            c.wr[12] = 1;
+            c.wr[14] = 1;
+            c.wr[15] = wr15;
+            c.wr[1] = wr1;
+            c.advance(0);
+            c.advance(1_000);
+            assert!(c.zero_count, "the status bit is set whatever the enables");
+            assert_eq!(c.ext_ip, interrupts, "WR15 {wr15:02x} WR1 {wr1:02x}");
+        }
+    }
+
+    /// Channel A in local loopback, with the receiver and transmitter enabled as the ROM does, but
+    /// WR3 and WR5 set by the caller.
+    fn loopback_with(wr3: u8, wr5: u8, wr14: u8) -> Scc {
+        let mut scc = Scc::default();
+        for (r, v) in [(12, 0x01), (13, 0), (14, wr14), (3, wr3), (5, wr5)] {
+            scc.write(1, r);
+            scc.write(1, v);
+        }
+        scc
+    }
+
+    #[test]
+    fn loopback_needs_the_receiver_and_the_transmitter_enabled_and_loopback_selected() {
+        let received = |wr3: u8, wr5: u8, wr14: u8| {
+            let mut scc = loopback_with(wr3, wr5, wr14);
+            scc.write(3, 0x42);
+            scc.advance(100_000);
+            scc.read(1) & 1 == 1
+        };
+        assert!(received(0xC1, 0x08, 0x13), "everything on");
+        assert!(!received(0xC0, 0x08, 0x13), "receiver disabled (WR3 bit 0)");
+        assert!(
+            !received(0xC1, 0x00, 0x13),
+            "transmitter disabled (WR5 bit 3)"
+        );
+        assert!(
+            !received(0xC1, 0x08, 0x03),
+            "loopback not selected (WR14 bit 4)"
+        );
+        assert!(
+            !received(0xC1, 0x04, 0x13),
+            "other WR5 bits are not the transmit enable"
+        );
+    }
+
+    #[test]
+    fn the_receiver_holds_three_characters_and_drops_the_rest() {
+        let mut scc = loopback_with(0xC1, 0x08, 0x13);
+        for byte in [1u8, 2, 3, 4] {
+            scc.write(3, byte);
+            let at = scc.now + 100_000;
+            scc.advance(at);
+        }
+        assert_eq!(scc.ch[0].rx.len(), 3);
+        assert_eq!(
+            [scc.read(3), scc.read(3), scc.read(3), scc.read(3)],
+            [1, 2, 3, 0]
+        );
+    }
+
+    #[test]
+    fn received_characters_are_cut_to_the_word_length_in_wr3() {
+        for (wr3, mask) in [(0x01, 0x1F), (0x41, 0x7F), (0x81, 0x3F), (0xC1, 0xFF)] {
+            let mut scc = loopback_with(wr3, 0x08, 0x13);
+            scc.write(3, 0xFF);
+            scc.advance(100_000);
+            assert_eq!(scc.read(3), mask, "WR3 = {wr3:02x}");
+        }
+    }
+
+    #[test]
+    fn a_reset_in_wr9_clears_the_channel_it_names() {
+        let setup = || {
+            let mut scc = Scc::default();
+            for channel_reg in [1u8, 0] {
+                scc.write(channel_reg, 12);
+                scc.write(channel_reg, 0x77);
+            }
+            scc
+        };
+        let after = |value: u8| {
+            let mut scc = setup();
+            scc.write(1, 9);
+            scc.write(1, value);
+            (
+                scc.ch[0].wr[12],
+                scc.ch[1].wr[12],
+                scc.ch[0].wr[9],
+                scc.ch[1].wr[9],
+            )
+        };
+        assert_eq!(after(0x00), (0x77, 0x77, 0x00, 0x00), "no reset");
+        assert_eq!(after(0x40), (0x77, 0, 0x40, 0x40), "01: channel B only");
+        assert_eq!(after(0x80), (0, 0x77, 0x80, 0x80), "10: channel A only");
+        assert_eq!(after(0xC0), (0, 0, 0xC0, 0xC0), "11: both");
+        assert_eq!(
+            after(0x08),
+            (0x77, 0x77, 0x08, 0x08),
+            "WR9 is shared by both channels"
+        );
+    }
 }

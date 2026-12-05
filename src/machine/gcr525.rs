@@ -765,4 +765,182 @@ mod tests {
         let disk = Disk525::from_sectors(&vec![0u8; DISK_BYTES], Order::Dos).unwrap();
         assert!(disk.file_pieces(99, 0).is_empty());
     }
+
+    #[test]
+    fn a_half_track_position_maps_to_its_track_index() {
+        let disk = Disk525::from_sectors(&vec![0u8; DISK_BYTES], Order::Dos).unwrap();
+        // Track n sits at half-track 2n: quarter-track 4n.
+        assert_eq!(disk.track_index(0), Some(0));
+        assert_eq!(disk.track_index(2), Some(1));
+        assert_eq!(disk.track_index(4), Some(2));
+        assert_eq!(disk.track_index(68), Some(34));
+        assert_eq!(disk.track_index(1), None, "between tracks");
+        assert_eq!(disk.track_index(70), None, "past the last track");
+        assert_eq!(disk.track_index(1000), None, "off the disk");
+    }
+
+    #[test]
+    fn woz_images_are_write_protected_and_sector_images_are_not() {
+        let mut tmap = vec![0xFFu8; 160];
+        tmap[0] = 0;
+        let mut trks = vec![0u8; 6656];
+        trks[6648..6650].copy_from_slice(&8u16.to_le_bytes());
+        let w = woz_with(
+            b"WOZ1",
+            &[(b"INFO", vec![0u8; 60]), (b"TMAP", tmap), (b"TRKS", trks)],
+        );
+        assert!(Disk525::from_woz(&w).unwrap().write_protected);
+        let disk = Disk525::from_sectors(&vec![0u8; DISK_BYTES], Order::Dos).unwrap();
+        assert!(!disk.write_protected);
+    }
+
+    #[test]
+    fn a_woz_2_file_with_several_tracks_finds_each_in_its_own_entry_and_block() {
+        let mut tmap = vec![0xFFu8; 160];
+        tmap[0] = 0;
+        tmap[4] = 1;
+        // The chunks start at byte 12; TRKS's body begins at 12 + 68 + 168 + 8 = 256, with 160
+        // eight-byte entries and then data, which the entries address by file block.
+        let mut woz = woz_with(
+            b"WOZ2",
+            &[
+                (b"INFO", {
+                    let mut info = vec![0u8; 60];
+                    info[0] = 2;
+                    info[1] = 1;
+                    info
+                }),
+                (b"TMAP", tmap),
+                (b"TRKS", vec![0u8; 1280 + 1536]),
+            ],
+        );
+        for (entry, block, first, second) in [(0usize, 4u16, 0xD5u8, 0xAAu8), (1, 5, 0xAA, 0xD5)] {
+            let at = 256 + entry * 8;
+            woz[at..at + 2].copy_from_slice(&block.to_le_bytes());
+            woz[at + 2..at + 4].copy_from_slice(&1u16.to_le_bytes());
+            woz[at + 4..at + 8].copy_from_slice(&16u32.to_le_bytes());
+            woz[usize::from(block) * 512] = first;
+            woz[usize::from(block) * 512 + 1] = second;
+        }
+        let d = Disk525::from_woz(&woz).unwrap();
+        assert_eq!(bytes_of(d.bits_at(0)), [0xD5, 0xAA]);
+        assert_eq!(bytes_of(d.bits_at(2)), [0xAA, 0xD5]);
+        assert!(d.write_protected);
+    }
+
+    #[test]
+    fn a_woz_1_file_with_several_tracks_finds_each_in_its_own_record() {
+        let mut tmap = vec![0xFFu8; 160];
+        tmap[0] = 0;
+        tmap[4] = 1;
+        let mut trks = vec![0u8; 2 * 6656];
+        for (record, first, second) in [(0usize, 0xD5u8, 0xAAu8), (1, 0xAA, 0xD5)] {
+            let at = record * 6656;
+            trks[at] = first;
+            trks[at + 1] = second;
+            trks[at + 6648..at + 6650].copy_from_slice(&16u16.to_le_bytes());
+        }
+        let w = woz_with(
+            b"WOZ1",
+            &[(b"INFO", vec![0u8; 60]), (b"TMAP", tmap), (b"TRKS", trks)],
+        );
+        let d = Disk525::from_woz(&w).unwrap();
+        assert_eq!(bytes_of(d.bits_at(0)), [0xD5, 0xAA]);
+        assert_eq!(bytes_of(d.bits_at(2)), [0xAA, 0xD5]);
+    }
+
+    #[test]
+    fn a_sector_split_by_the_end_of_the_track_is_still_read() {
+        let image: Vec<u8> = (0..DISK_BYTES).map(|i| (i * 7 + i / 256) as u8).collect();
+        let disk = Disk525::from_sectors(&image, Order::Dos).unwrap();
+        let mut bits = disk.tracks[5].clone();
+        // Start the stream 150 bytes into the data field of the sixth sector.
+        let marks = (0..bits.len() - 24)
+            .filter(|&i| bits[i..i + 24] == bits_of(&[0xD5, 0xAA, 0xAD])[..])
+            .collect::<Vec<_>>();
+        assert_eq!(marks.len(), 16);
+        bits.rotate_left(marks[5] + 24 + 150 * 8);
+        assert_eq!(
+            decode_track(&bits, 5).len(),
+            16,
+            "all of them, including the split one"
+        );
+    }
+
+    /// A good data field (a sector of zeros) with its mark.
+    fn zero_data_field() -> Vec<u8> {
+        let mut field = vec![0xD5, 0xAA, 0xAD];
+        field.extend([WRITE_TABLE[0]; 343]);
+        field
+    }
+
+    #[test]
+    fn the_data_field_must_start_within_sixty_bytes_of_the_address_field() {
+        // The address field is followed by its own three trailer bytes, then `filler`, then the data.
+        let with_gap = |filler: usize| {
+            let mut after = vec![0xFF; filler];
+            after.extend(zero_data_field());
+            decode_track(&track_with_address_field(&after), 0).len()
+        };
+        assert_eq!(with_gap(0), 1);
+        assert_eq!(with_gap(56), 1, "the last place it is looked for");
+        assert_eq!(with_gap(57), 0, "one byte too far");
+    }
+
+    #[test]
+    fn a_dot_po_file_is_read_in_prodos_order_and_a_dot_dsk_in_dos_order() {
+        let image = vec![0u8; DISK_BYTES];
+        assert!(matches!(
+            parse_image(&image, "po").unwrap().format,
+            Format::Sectors(Order::ProDos)
+        ));
+        assert!(matches!(
+            parse_image(&image, "dsk").unwrap().format,
+            Format::Sectors(Order::Dos)
+        ));
+        assert!(matches!(
+            parse_image(&vec![0xFF; NIB_BYTES], "nib").unwrap().format,
+            Format::Nib
+        ));
+    }
+
+    #[test]
+    fn a_nib_disk_puts_track_n_at_half_track_2n() {
+        let disk = Disk525::from_nib(&vec![0xFF; NIB_BYTES]).unwrap();
+        assert_eq!(disk.track_index(0), Some(0));
+        assert_eq!(disk.track_index(2), Some(1));
+        assert_eq!(disk.track_index(68), Some(34));
+        assert_eq!(disk.track_index(4 + 1), None);
+        assert_eq!(disk.bits_at(2).len(), 6656 * 8);
+    }
+
+    #[test]
+    fn a_woz_2_entry_near_the_end_of_a_chunk_with_nothing_after_it_is_read() {
+        // Entry 150 is the last-but-nine of 160, at body offset 1200 of a chunk exactly 1280 bytes
+        // long, with its bits out beyond the chunk at file block 4.
+        let mut tmap = vec![0xFFu8; 160];
+        tmap[0] = 150;
+        let mut woz = woz_with(
+            b"WOZ2",
+            &[
+                (b"INFO", {
+                    let mut info = vec![0u8; 60];
+                    info[0] = 2;
+                    info[1] = 1;
+                    info
+                }),
+                (b"TMAP", tmap),
+                (b"TRKS", vec![0u8; 1280]),
+            ],
+        );
+        let at = 256 + 150 * 8;
+        woz[at..at + 2].copy_from_slice(&4u16.to_le_bytes());
+        woz[at + 2..at + 4].copy_from_slice(&1u16.to_le_bytes());
+        woz[at + 4..at + 8].copy_from_slice(&16u32.to_le_bytes());
+        woz.resize(4 * 512 + 512, 0);
+        woz[4 * 512] = 0xD5;
+        woz[4 * 512 + 1] = 0xAA;
+        let d = Disk525::from_woz(&woz).unwrap();
+        assert_eq!(bytes_of(d.bits_at(0)), [0xD5, 0xAA]);
+    }
 }
