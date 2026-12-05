@@ -711,4 +711,320 @@ mod tests {
         assert_eq!(page[0].chars().nth(5), Some('A'));
         assert_eq!(page[0].chars().nth(6), Some('?'));
     }
+
+    #[test]
+    fn reset_clears_the_switches_but_keeps_the_speed_registers_shadow_bit() {
+        let mut h = hw();
+        h.speed = 0x7F;
+        h.slot_reg = 5;
+        h.newvideo = 0xC1;
+        h.shadow = Shadow(0x3F);
+        h.sw.altzp = true;
+        h.reset();
+        assert_eq!(h.speed, 0xC0, "fast, and bit 6 kept");
+        assert_eq!((h.slot_reg, h.newvideo, h.shadow.0), (0, 0, 0));
+        assert!(!h.sw.altzp);
+        h.speed = 0x3F;
+        h.reset();
+        assert_eq!(h.speed, 0x80);
+    }
+
+    #[test]
+    fn the_3_5_inch_motor_slows_the_cpu_only_with_its_own_slot_bit() {
+        let mut h = hw();
+        h.iwm.disk_reg = 0x40; // the 3.5" drives
+        h.iwm.access(0x9, 0); // motor on
+        for (speed, fast) in [(0x80u8, true), (0x82, false), (0x84, true), (0x86, false)] {
+            h.speed = speed;
+            assert_eq!(h.cpu_fast(), fast, "speed {speed:02X}");
+        }
+        h.speed = 0x02; // slow anyway
+        assert!(!h.cpu_fast());
+    }
+
+    #[test]
+    fn banks_resolve_to_fast_ram_rom_or_open_bus_at_their_edges() {
+        let h = hw(); // 1 MB of fast RAM (banks 0-F), a 256 KB ROM (banks FC-FF)
+        assert_eq!(
+            h.map(0x0F_1234, false),
+            Target::Fast {
+                index: 0x0F_1234,
+                shadow: None
+            }
+        );
+        assert_eq!(h.map(0x10_0000, false), Target::Open { slow: false });
+        assert_eq!(h.map(0xFB_FFFF, false), Target::Open { slow: false });
+        assert_eq!(
+            h.map(0xFC_0001, false),
+            Target::Rom {
+                index: 1,
+                slow: false
+            }
+        );
+        assert_eq!(
+            h.map(0xFD_1234, false),
+            Target::Rom {
+                index: 0x1_1234,
+                slow: false
+            }
+        );
+    }
+
+    #[test]
+    fn the_aux_switches_choose_main_or_aux_for_each_kind_of_address() {
+        let mut h = hw();
+        let main = |a: u16| Target::Fast {
+            index: a as usize,
+            shadow: None,
+        };
+        let aux = |a: u16| Target::Fast {
+            index: 0x1_0000 | a as usize,
+            shadow: None,
+        };
+        let target = |h: &Hw, a: u16, write: bool| match h.map(u32::from(a), write) {
+            Target::Fast { index, .. } => Target::Fast {
+                index,
+                shadow: None,
+            },
+            t => t,
+        };
+        h.sw.store80 = true;
+        h.sw.page2 = true;
+        assert_eq!(
+            target(&h, 0x0400, false),
+            aux(0x0400),
+            "80STORE: text page follows PAGE2"
+        );
+        assert_eq!(
+            target(&h, 0x2000, false),
+            main(0x2000),
+            "hi-res page only with HIRES on"
+        );
+        assert_eq!(target(&h, 0x5000, false), main(0x5000));
+        h.sw.hires = true;
+        assert_eq!(target(&h, 0x2000, false), aux(0x2000));
+        assert_eq!(target(&h, 0x3FFF, true), aux(0x3FFF));
+        assert_eq!(
+            target(&h, 0x5000, false),
+            main(0x5000),
+            "past the hi-res page"
+        );
+        assert_eq!(
+            target(&h, 0x1000, false),
+            main(0x1000),
+            "neither page: RAMRD/RAMWRT"
+        );
+        h.sw.ramrd = true;
+        assert_eq!(target(&h, 0x1000, false), aux(0x1000));
+        assert_eq!(target(&h, 0x1000, true), main(0x1000), "writes use RAMWRT");
+        h.sw.store80 = false;
+        h.sw.ramrd = false;
+        assert_eq!(
+            target(&h, 0x0400, false),
+            main(0x0400),
+            "without 80STORE PAGE2 does nothing"
+        );
+        assert_eq!(target(&h, 0x2000, false), main(0x2000));
+    }
+
+    #[test]
+    fn language_card_bank_2_hides_under_the_io_window_except_at_e000() {
+        let mut h = hw();
+        h.sw.lc_read_ram = true;
+        h.sw.lc_bank2 = true;
+        let index = |h: &Hw, a: u32| match h.map(a, false) {
+            Target::Fast { index, .. } => index,
+            t => panic!("{t:?}"),
+        };
+        assert_eq!(index(&h, 0xD000), 0xC000);
+        assert_eq!(index(&h, 0xDFFF), 0xCFFF);
+        assert_eq!(index(&h, 0xE000), 0xE000, "$E000 and up are not banked");
+        h.sw.lc_bank2 = false;
+        assert_eq!(index(&h, 0xD000), 0xD000);
+    }
+
+    #[test]
+    fn the_slot_window_is_internal_rom_or_nothing_by_slot_and_switch() {
+        let mut h = hw();
+        let rom = |slow| Target::Rom { index: 0, slow };
+        let is_internal =
+            |h: &Hw, a: u32| matches!(h.map(a, false), Target::Rom { slow: true, .. });
+        let _ = rom;
+        h.slot_reg = 0;
+        assert!(is_internal(&h, 0xC600), "slot 6 set to internal");
+        h.slot_reg = 1 << 6;
+        assert!(!is_internal(&h, 0xC600), "slot 6 set to the card");
+        assert!(is_internal(&h, 0xC500), "slot 5 still internal");
+        // Slot 3: internal unless SLOTC3ROM selects the card.
+        h.slot_reg = 0xFF;
+        h.sw.slotc3rom = false;
+        assert!(is_internal(&h, 0xC300));
+        h.sw.slotc3rom = true;
+        assert!(!is_internal(&h, 0xC300));
+        // INTCXROM forces internal ROM everywhere, including the $C800 window.
+        assert!(!is_internal(&h, 0xC900));
+        h.sw.intcxrom = true;
+        assert!(is_internal(&h, 0xC300) && is_internal(&h, 0xC600) && is_internal(&h, 0xC900));
+        h.sw.intcxrom = false;
+        h.sw.intc8rom = true;
+        assert!(is_internal(&h, 0xC900), "INTC8ROM");
+    }
+
+    #[test]
+    fn a_card_rom_appears_only_in_slot_7_and_only_with_a_smartport_unit() {
+        let mut h = hw();
+        h.slot_reg = 0xFF;
+        h.sw.slotc3rom = true;
+        assert_eq!(h.map(0xC700, false), Target::Open { slow: true }, "no unit");
+        h.smartport.insert(vec![0u8; 512 * 16], false, None);
+        assert!(matches!(h.map(0xC7FF, false), Target::CardRom(_)));
+        assert_eq!(
+            h.map(0xC600, false),
+            Target::Open { slow: true },
+            "other slots stay empty"
+        );
+        assert_eq!(h.map(0xC800, false), Target::Open { slow: true });
+    }
+
+    #[test]
+    fn writes_reach_fast_ram_slow_ram_and_the_shadow_copy() {
+        let mut h = hw();
+        h.cpu_write(0x00_1000, 0x11);
+        assert_eq!(h.fast_ram[0x1000], 0x11);
+        assert_eq!(h.slow_ram[0x1000], 0, "not a shadowed page");
+        h.cpu_write(0x00_0400, 0x22);
+        assert_eq!(
+            (h.fast_ram[0x400], h.slow_ram[0x400]),
+            (0x22, 0x22),
+            "text page 1 shadows"
+        );
+        h.cpu_write(0xE0_1234, 0x33);
+        assert_eq!(h.slow_ram[0x1234], 0x33);
+        h.cpu_write(0xE1_1234, 0x44);
+        assert_eq!(h.slow_ram[0x1_1234], 0x44);
+        assert_eq!(h.peek_ram(0xE1_1234), 0x44);
+        assert_eq!(h.peek_ram(0xE0_1234), 0x33);
+    }
+
+    #[test]
+    fn a_write_into_the_shr_buffer_brings_the_raster_up_to_date_only_in_shr_mode() {
+        let mut h = hw();
+        h.time = clock::TICKS_PER_LINE * 40;
+        h.cpu_write(0xE1_2000, 1);
+        assert!(h.raster.is_none(), "Super Hi-Res is off");
+        h.newvideo = 0x80;
+        h.cpu_write(0xE1_1000, 1);
+        assert!(h.raster.is_none(), "outside the Super Hi-Res buffer");
+        h.cpu_write(0xE1_2000, 1);
+        assert!(h.raster.is_some(), "the beam was drawn first");
+        // A write to bank 1, which shadows into the same buffer, does the same.
+        let mut h = hw();
+        h.time = clock::TICKS_PER_LINE * 40;
+        h.newvideo = 0x80;
+        h.cpu_write(0x01_2000, 1);
+        assert!(h.raster.is_some(), "shadowed write from fast RAM");
+        assert_eq!(h.slow_ram[0x1_2000], 1);
+    }
+
+    #[test]
+    fn refresh_steals_a_fast_cycle_from_fast_ram_but_is_free_alongside_slow_cycles() {
+        let mut h = hw();
+        h.speed = 0x80;
+        h.time = 1000;
+        h.refresh_due = 0;
+        h.charge_access(false, true);
+        assert_eq!(
+            h.time,
+            1000 + 2 * clock::FAST_CYCLE,
+            "the refresh, then the access"
+        );
+        assert_eq!(
+            h.refresh_due,
+            1000 + clock::FAST_CYCLE + Hw::REFRESH_TICKS - clock::FAST_CYCLE
+        );
+        // A slow-clock cycle absorbs it.
+        h.time = 5000;
+        h.refresh_due = 0;
+        h.charge_access(true, false);
+        assert_eq!(h.refresh_due, 5000 + Hw::REFRESH_TICKS);
+        assert_eq!(h.time, clock::slow_access_end(5000));
+        // Not yet due: nothing extra.
+        h.time = 6000;
+        h.refresh_due = 6001;
+        h.charge_access(false, true);
+        assert_eq!(h.time, 6000 + clock::FAST_CYCLE);
+        assert_eq!(h.refresh_due, 6001);
+    }
+
+    #[test]
+    fn the_irq_line_is_the_or_of_its_sources() {
+        let mut h = hw();
+        assert!(!h.irq_line());
+        // The vertical-blank timer alone.
+        h.irq.inten = 0x08;
+        h.time = clock::TICKS_PER_FRAME + 1;
+        assert!(h.irq_line());
+        h.irq.clear_timer_flags();
+        h.irq.inten = 0;
+        assert!(!h.irq_line());
+        // The sound chip alone: an oscillator over zeroed sound RAM stops at once and interrupts.
+        let mut h = hw();
+        h.sound.doc.write(0xA0, 0x08);
+        h.time = 100_000;
+        assert!(h.irq_line());
+        // The ADB alone: a key with its interrupt enabled.
+        let mut h = hw();
+        h.adb.write_status(0x04);
+        h.adb.key_down(b'A');
+        assert!(h.irq_line());
+    }
+
+    #[test]
+    fn scan_line_interrupts_need_shr_and_the_lines_control_bit() {
+        let at = |h: &mut Hw| {
+            h.irq.vgc_enable = 0x02;
+            h.time = clock::TICKS_PER_LINE * 40;
+            h.irq_line()
+        };
+        let mut h = hw();
+        h.newvideo = 0x80;
+        assert!(!at(&mut h), "no control bit set");
+        let mut h = hw();
+        h.newvideo = 0x80;
+        h.slow_ram[0x1_9D00 + 5] = 0x40; // only line 5 asks
+        assert!(at(&mut h));
+        let mut h = hw();
+        h.slow_ram[0x1_9D00 + 5] = 0x40;
+        assert!(!at(&mut h), "Super Hi-Res is off");
+        let mut h = hw();
+        h.newvideo = 0x80;
+        for line in 0..200 {
+            h.slow_ram[0x1_9D00 + line] = 0x3F;
+        }
+        assert!(!at(&mut h), "bit 6 is the interrupt bit");
+    }
+
+    #[test]
+    fn the_text_page_lists_lines_in_the_apple_ii_interleave() {
+        let mut h = hw();
+        for line in 0..24usize {
+            let base = 0x400 + (line % 8) * 0x80 + (line / 8) * 0x28;
+            h.slow_ram[base] = b'A' + line as u8;
+            h.slow_ram[base + 39] = b'a' + line as u8;
+        }
+        let page = h.text_page1();
+        assert_eq!(page.len(), 24);
+        for (line, text) in page.iter().enumerate() {
+            let want = format!(
+                "{}{}",
+                (b'A' + line as u8) as char,
+                (b'a' + line as u8) as char
+            );
+            let got: String = [text.chars().next().unwrap(), text.chars().nth(39).unwrap()]
+                .iter()
+                .collect();
+            assert_eq!(got, want, "line {line}");
+            assert_eq!(text.chars().count(), 40);
+        }
+    }
 }

@@ -9,6 +9,13 @@ exclude_globs = ["src/bin/**", "src/machine/video.rs"]
 # line and column in the pattern so a real mutant on the same line is not hidden. Refresh the
 # numbers after code above them moves with `cargo mutants --list --re 'with \^'`.
 exclude_re = [
+    # doc5503.rs: the frequency's two bytes and the address's bank, base and offset bits do not overlap
+    # (| = ^); `t > seg_start` only skips adding a zero-length area; the interrupt register's idle
+    # value `0xC1 | n << 1` joins disjoint bits.
+    'doc5503\.rs:(71:38|94:14|94:21|243:22): replace \| with \^',
+    'doc5503\.rs:282:14: replace > with >= in Doc::settle',
+    # memory.rs: `phys << 16 | a` and the like join bit fields that do not overlap, so | and ^ agree.
+    'memory\.rs:(165:42|222:58|239:38|500:56): replace \| with \^',
     # gcr35.rs: `/` -> `*` makes each track about 1.2e10 cells (tens of GB): it killed a CI runner. Any test of
     # the real value (a_revolution_holds_the_bit_cells...) fails it, but it must not be run.
     'gcr35\.rs:43:27: replace / with \* in bits_per_revolution',

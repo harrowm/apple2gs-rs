@@ -599,4 +599,228 @@ mod tests {
         doc.write(0xA0, control | CTL_IE);
         assert!(!doc.irq(), "the held event was flushed by the read");
     }
+
+    #[test]
+    fn each_register_range_reaches_its_own_field_of_its_own_oscillator() {
+        let mut d = Doc::default();
+        let osc = [0u8, 1, 30, 31];
+        for &n in &osc {
+            d.write(n, 0x10 + n);
+            d.write(0x20 + n, 0x20 + n);
+            d.write(0x40 + n, 0x30 + n);
+            d.write(0x80 + n, 0x40 + n);
+            d.write(0xA0 + n, 0x0C);
+            d.write(0xC0 + n, 0xFF);
+            d.osc[usize::from(n)].data = 0x55;
+            d.write(0x60 + n, 0x99);
+        }
+        for &n in &osc {
+            assert_eq!(d.read(n), 0x10 + n, "freq lo {n}");
+            assert_eq!(d.read(0x20 + n), 0x20 + n, "freq hi {n}");
+            assert_eq!(d.read(0x40 + n), 0x30 + n, "volume {n}");
+            assert_eq!(d.read(0x60 + n), 0x55, "data is read-only {n}");
+            assert_eq!(d.read(0x80 + n), 0x40 + n, "pointer {n}");
+            assert_eq!(d.read(0xA0 + n), 0x0C, "control {n}");
+            assert_eq!(d.read(0xC0 + n), 0xFF, "size/resolution {n}");
+        }
+        assert_eq!(d.osc[31].size_res, 0x7F);
+        d.write(0xE1, 0xFF);
+        assert_eq!(d.read(0xE1), 0xFF);
+        d.write(0xE1, 0x0A);
+        assert_eq!(d.read(0xE1), 0xCB);
+        assert_eq!(d.active(), 6);
+        assert_eq!(d.read(0xE2), 0x80, "the converter reads mid-scale");
+        d.write(0xE2, 0x12);
+        assert_eq!(d.read(0xE2), 0x80);
+        assert_eq!(d.read(0xE3), 0xFF);
+        assert_eq!(d.read(0xFF), 0xFF);
+    }
+
+    #[test]
+    fn control_bits_give_the_mode_and_halt_state() {
+        let mode = |control: u8| {
+            Osc {
+                control,
+                ..Osc::default()
+            }
+            .mode()
+        };
+        assert_eq!(mode(0x00), Mode::FreeRun);
+        assert_eq!(mode(0x02), Mode::OneShot);
+        assert_eq!(mode(0x04), Mode::SyncAm);
+        assert_eq!(mode(0x06), Mode::Swap);
+        assert_eq!(mode(0xF9), Mode::FreeRun, "other bits do not count");
+        assert!(
+            Osc {
+                control: 1,
+                ..Osc::default()
+            }
+            .halted()
+        );
+        assert!(
+            !Osc {
+                control: 0xFE,
+                ..Osc::default()
+            }
+            .halted()
+        );
+    }
+
+    #[test]
+    fn table_size_resolution_and_wrap_bit_come_from_the_size_register() {
+        let o = |size_res: u8| Osc {
+            size_res,
+            ..Osc::default()
+        };
+        assert_eq!(o(0b0_000_000).table_bits(), 8);
+        assert_eq!(o(0b0_101_000).table_bits(), 13);
+        assert_eq!(o(0b0_111_111).table_bits(), 15);
+        assert_eq!(
+            (o(0b0_000_000).wrap_bit(), o(0b0_000_101).wrap_bit()),
+            (17, 22)
+        );
+        // Bank 1, an 11-bit table at resolution 2, pointer $AB: offset, base and bank are joined.
+        let mut osc = o(0b1_011_010);
+        osc.pointer = 0xAB;
+        osc.acc = 0x12_3456;
+        assert_eq!(osc.address(), 0x1_AA34);
+        osc.size_res = 0b0_011_010;
+        assert_eq!(osc.address(), 0xAA34, "bank 0");
+    }
+
+    #[test]
+    fn the_interrupt_register_reports_the_first_enabled_pending_oscillator() {
+        let mut d = Doc::default();
+        assert_eq!(d.read(0xE0), 0xFF, "idle: bit 7 high, number 31");
+        d.osc[5].control = 0x00; // interrupt disabled
+        d.osc[7].control = CTL_IE;
+        d.pending.extend([5, 7]);
+        assert!(d.irq());
+        assert_eq!(
+            d.read(0xE0),
+            0x41 | 7 << 1,
+            "5 is skipped, 7 is reported and cleared"
+        );
+        assert!(!d.irq(), "5 is held but disabled");
+        assert_eq!(d.pending.len(), 1);
+        // Nothing enabled: the held event is discarded, the last number stays.
+        assert_eq!(d.read(0xE0), 0xC1 | 7 << 1);
+        assert!(d.pending.is_empty());
+    }
+
+    #[test]
+    fn a_scan_reports_each_oscillators_output_and_the_mix_follows() {
+        let (mut d, mut ram) = doc_with_table(&[0x90, 0x70, 0x90, 0x70], 0x00);
+        ram[0] = 0x90;
+        scans(&mut d, &ram, 1);
+        let want = (0x70 - 128) * 0xFF; // the accumulator moves before the sample is read: entry 1
+        assert_eq!(d.outputs()[0], want);
+        assert!(d.outputs()[1..].iter().all(|&o| o == 0));
+        let full = want as f32 / (128.0 * 255.0 * 8.0);
+        assert!((d.mix() - full).abs() < 1e-7, "mix at full master volume");
+        d.master = 0;
+        assert_eq!(d.mix(), 0.0, "master volume scales the mix");
+        d.master = 5;
+        assert!((d.mix() - full * 5.0 / 15.0).abs() < 1e-7);
+    }
+
+    #[test]
+    fn the_sample_queue_is_trimmed_to_half_when_it_passes_its_limit() {
+        let ram = vec![0u8; 65536];
+        for (before, after) in [
+            (MAX_QUEUED - 1, MAX_QUEUED),
+            (MAX_QUEUED, MAX_QUEUED + 1 - MAX_QUEUED / 2),
+        ] {
+            let mut d = Doc {
+                samples: vec![0.0; before],
+                next_scan: u64::MAX, // only the output sample is due
+                ..Doc::default()
+            };
+            d.advance(d.next_out, &ram);
+            assert_eq!(d.samples.len(), after, "from {before}");
+        }
+    }
+
+    #[test]
+    fn an_odd_oscillator_in_am_mode_is_scaled_by_its_even_partners_sample() {
+        let mut d = Doc::default();
+        let mut ram = vec![0u8; 65536];
+        ram[0] = 0x90;
+        d.write(0x80 + 3, 0); // pointer 0
+        d.write(0xC0 + 3, 0);
+        d.osc[3].control = 0x04; // sync/AM, running
+        d.osc[3].volume = 200;
+        d.osc[2].data = 10;
+        d.osc[4].data = 3;
+        d.step(3, &ram);
+        assert_eq!(
+            d.osc[3].out,
+            (0x90 - 128) * 10,
+            "amplitude from oscillator 2's data"
+        );
+        // An even oscillator in the same mode uses its own volume.
+        d.osc[2].control = 0x04;
+        d.osc[2].volume = 7;
+        d.osc[2].acc = 0;
+        d.step(2, &ram);
+        assert_eq!(d.osc[2].out, (0x90 - 128) * 7);
+    }
+
+    #[test]
+    fn a_table_wrap_is_noticed_only_when_the_carry_crosses_the_wrap_bit() {
+        let mut d = Doc::default();
+        let mut ram = vec![0u8; 65536];
+        ram[..256].fill(0x90);
+        d.osc[0].control = 0x00; // free run
+        d.osc[0].freq_hi = 0x02; // +512 per scan
+        d.osc[0].acc = 0x1_FC00; // 0x1FC00 + 0x200 = 0x1FE00: no carry into bit 17
+        d.step(0, &ram);
+        assert!(d.pending.is_empty());
+        d.osc[0].acc = 0x1_FE00; // + 0x200 = 0x20000: carries into bit 17
+        d.step(0, &ram);
+        assert_eq!(d.pending.iter().copied().collect::<Vec<_>>(), [0]);
+    }
+
+    #[test]
+    fn sync_mode_restarts_the_odd_partner_only_from_the_even_oscillator() {
+        let mut ram = vec![0u8; 65536];
+        ram[..256].fill(0x90);
+        let mut d = Doc::default();
+        for n in [2, 3, 4] {
+            d.osc[n].control = 0x04;
+            d.osc[n].freq_hi = 0x02;
+            d.osc[n].acc = 0x1_FE00;
+        }
+        d.step(2, &ram); // even: wraps, restarts itself and oscillator 3
+        assert_eq!((d.osc[2].acc, d.osc[3].acc, d.osc[4].acc), (0, 0, 0x1_FE00));
+        assert!(d.pending.contains(&2));
+        d.osc[3].acc = 0x1_FE00;
+        d.osc[2].acc = 0x1_F000;
+        d.step(3, &ram); // odd: raises its interrupt but restarts nothing
+        assert_eq!((d.osc[2].acc, d.osc[4].acc), (0x1_F000, 0x1_FE00));
+        assert!(d.pending.contains(&3));
+        assert_ne!(d.osc[3].acc, 0, "an odd oscillator keeps its phase");
+    }
+
+    #[test]
+    fn halting_resets_the_phase_only_in_one_shot_and_swap_and_swap_starts_the_partner() {
+        let ram = vec![0u8; 65536]; // every sample is the stop marker
+        for (control, resets) in [(0x00u8, false), (0x02, true), (0x04, false), (0x06, true)] {
+            let mut d = Doc::default();
+            d.osc[0].control = control;
+            d.osc[0].acc = 0x1234;
+            d.step(0, &ram);
+            assert!(d.osc[0].halted(), "control {control:02X}");
+            assert_eq!(d.osc[0].acc == 0, resets, "control {control:02X}");
+            assert!(d.pending.contains(&0));
+        }
+        // Swap: the partner of 4 is 5, and the partner of 5 is 4.
+        for (n, partner) in [(4usize, 5usize), (5, 4)] {
+            let mut d = Doc::default();
+            d.osc[n].control = 0x06;
+            d.step(n, &ram);
+            assert!(!d.osc[partner].halted(), "{n} starts {partner}");
+            assert!(d.osc[n].halted());
+        }
+    }
 }
