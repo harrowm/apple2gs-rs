@@ -18,16 +18,21 @@ unverified facts in `verify.md`, test results in `compat.md` and the README tabl
 - **Raster border: done** (D27). The frame is 720 x 480 (picture plus a 40-pixel border) and the border colour is
   drawn as the beam passes. The X-Mas demo's bottom bars now appear where the recording has them. Still to compare
   against the recording: the exact bar positions and lengths.
-- **X-Mas demo tearing**: red streaks to the right of the X-MAS word on some rows while the logo moves in the menu (9 of
-  the first 63 frames after the menu appears have 100-1600 red pixels beyond x=616). The demo writes Super Hi-Res rows
-  just behind the beam (logged: about a quarter of its writes land on rows the beam has already passed), so the streaks
-  are rows drawn before their erase or update. A real machine gets away with it only if the CPU is a little faster
-  against the beam than we are, or the beam starts a little later. *Tried (after D27):* varying `ACTIVE_START`
-  (280-450) and the refresh interval (10-100000 ticks) changes the number of affected frames only a little (5-10 of
-  20, never 0), so it is not a simple CPU-speed or beam-offset error. Writes of zero that clear rows land about 40
-  scan lines behind the beam, and the red stays right of the cleared columns (the erase covers columns up to about 140
-  of 160). Next: log which rows keep red and who last wrote them, and check whether the recording shows the same
-  streaks (the 606x360 recording is too small to be sure).
+- **X-Mas demo tearing (open).** Red runs to the right of the X-MAS word on about 1 frame in 7 of the zoom-in (9 of
+  the first 63 frames); 900 frames of the recording show none. *Found:* the demo draws the logo with `PEA` stack
+  slams (stack in bank 1 via ALTZP, shadowed to Super Hi-Res) from generated code in banks 5 and 6, in two sweeps.
+  Fill mode is used, so a row is a red-start edge and a black-terminator edge. For one row the start lands about 13
+  rows ahead of the beam and the terminator about 15 rows behind it, so the beam draws the row unterminated and the
+  red runs to the end of the line. The demo loops freely (about 2 passes per frame, each starting at a different beam
+  row; it only waits for `$C019` to show blank has ended), so a pass that is about 10-15% slower than the real one
+  gives exactly this. *Ruled out:* beam offset (display start 0-20, blank end 0-12), refresh interval, fast cycle
+  length (the loop's phase and speed against the recording do not move), interrupts (none run in the zoom),
+  `$C019` polarity (matches the Hardware Reference), slow-access cost (matches its "nearly 3 fast cycles, half a slow
+  cycle average sync" rules). Our logo growth rate (0.0063 of full size per frame) and the moving green marker line
+  (0.47 rows per frame; about 0.5-0.6 measured from the video) agree with the recording, so the loop runs at about the
+  right overall speed. *Next:* find which cycle cost is too high in the PEA loops (a 16-bit shadowed push costs 28
+  ticks plus sync); compare the green marker's absolute row at each zoom size with the recording; then calibrate one
+  parameter against both.
 
 ## Compatibility testing (README table, rows marked TBC)
 - Apple IIgs Diagnostics v2.2, v3.0 and v3.1; Apple Service Diagnostic v4.1; the ROM self-test (Open Apple + Option
