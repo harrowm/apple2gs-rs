@@ -20,11 +20,24 @@ exclude_re = [
     # iwm.rs: `|` joins bit fields that cannot overlap (the function's four lines, the shifted-in bit
     # under a cleared low bit, the handshake and status flags and their fixed bits), so ^ agrees.
     'iwm\.rs:(164:26|164:45|164:75|241:42|267:38|267:68|288:28|288:54): replace \| with \^',
+    # iwm.rs finish_byte: it only runs after `advance`, which already records the byte and sets `underrun`
+    # whenever `now >= shifter_done`, so `underrun` cannot be set while `now < shifter_done` (`&&` -> `||`) and
+    # `now == shifter_done` is never still pending (`<` -> `<=`).
+    'iwm\.rs:(150:43: replace && with \|\||150:50: replace < with <=)',
     # memory.rs: `phys << 16 | a` and the like join bit fields that do not overlap, so | and ^ agree.
     'memory\.rs:(165:42|222:58|239:38|500:56): replace \| with \^',
     # gcr35.rs: `/` -> `*` makes each track about 1.2e10 cells (tens of GB): it killed a CI runner. Any test of
     # the real value (a_revolution_holds_the_bit_cells...) fails it, but it must not be run.
     'gcr35\.rs:43:27: replace / with \* in bits_per_revolution',
+    # gcr35.rs: `|` joins bit fields that cannot overlap (the checksum registers' masked top bits, `side << 5 | track >>
+    # 6`, the shifted-in bit, and six-bit values with masked top bits: `decode_data` only sees `gcr_value` results).
+    'gcr35\.rs:(116:26|129:26|129:45|147:30|147:53|180:33|231:28|268:18|269:18|270:18|279:21|280:21|289:43|289:66|320:34): replace \| with \^',
+    # gcr35.rs build_track: `16.min(syncs / 3)` and `4.min(syncs / 4)` are capped, and every real track has 59 or 60
+    # syncs, so `*` gives the same caps.
+    'gcr35\.rs:(169:28|170:29): replace / with \* in build_track',
+    # gcr35.rs decode_track: a header ending exactly at the end of the stream has no room for a data field, so `<=`
+    # finds no sector either; and `i = j - 4` still moves forward and the duplicate check keeps the result the same.
+    'gcr35\.rs:(308:17: replace < with <=|345:27: replace \+ with -) in decode_track',
     # io.rs: a status read is `flag | low`, with `low` masked to seven bits, so | and ^ agree.
     'io\.rs:(19|2\d|3[0-3]):\d+: replace \| with \^ in Hw::io_read',
     # io.rs: `(reg - 0x64) & 3` and `(reg + 0x64) & 3` are the same axis (0x64 is a multiple of 4).
