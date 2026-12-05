@@ -829,4 +829,122 @@ mod tests {
         assert_eq!(sp.status(1, 7, false, true), Err(err::BAD_COMMAND));
         assert_eq!(sp.status(5, 0, false, true), Err(err::BAD_UNIT));
     }
+
+    #[test]
+    fn the_entry_points_sit_three_bytes_after_the_prodos_entries() {
+        assert_eq!(SMARTPORT_ENTRY, 0xC7F3);
+        assert_eq!(SLOT5_SMARTPORT_ENTRY, 0xC50D);
+    }
+
+    #[test]
+    fn a_smartport_is_present_only_once_it_has_a_unit() {
+        let mut sp = SmartPort::default();
+        assert!(!sp.present());
+        sp.insert(vec![0; 1024], false, None);
+        assert!(sp.present());
+    }
+
+    #[test]
+    fn a_blank_volume_chains_its_directory_blocks_and_fills_in_the_header() {
+        let v = blank_prodos_volume("a.b-c", 1600);
+        let word = |at: usize| u16::from_le_bytes([v[at], v[at + 1]]);
+        // Root directory blocks 2-5, each pointing at the one before and the one after.
+        for (block, prev, next) in [(2, 0, 3), (3, 2, 4), (4, 3, 5), (5, 4, 0)] {
+            assert_eq!(word(block * 512), prev, "block {block} previous");
+            assert_eq!(word(block * 512 + 2), next, "block {block} next");
+        }
+        let h = 2 * 512 + 4;
+        assert_eq!(
+            v[h],
+            0xF0 | 4,
+            "the dash is dropped, letters are upper-cased"
+        );
+        assert_eq!(&v[h + 1..h + 5], b"A.BC");
+        assert_eq!((v[h + 0x1C], v[h + 0x1D]), (0, 0), "version");
+        assert_eq!(v[h + 0x1E], 0xC3, "access");
+        assert_eq!(v[h + 0x1F], 0x27, "entry length");
+        assert_eq!(v[h + 0x20], 0x0D, "entries per block");
+        assert_eq!(word(h + 0x21), 0, "no files");
+        assert_eq!(word(h + 0x23), 6, "bitmap pointer");
+        assert_eq!(word(h + 0x25), 1600, "total blocks");
+        // A long name is cut to 15 letters.
+        let long = blank_prodos_volume("ABCDEFGHIJKLMNOPQRST", 1600);
+        assert_eq!(long[h], 0xF0 | 15);
+    }
+
+    #[test]
+    fn a_big_blank_volume_has_a_bitmap_many_blocks_long() {
+        // 65535 blocks need 16 bitmap blocks (6-21), so blocks 0-21 are in use and 22 on are free.
+        let v = blank_prodos_volume("big", 65_535);
+        assert_eq!(v.len(), 65_535 * 512);
+        assert_eq!(v[6 * 512], 0x00);
+        assert_eq!(v[6 * 512 + 1], 0x00);
+        assert_eq!(v[6 * 512 + 2], 0x03, "blocks 22 and 23 free, 16-21 used");
+        assert_eq!(v[6 * 512 + 3], 0xFF);
+        // The map runs on into the next block of the file, and stops at the end of the volume.
+        assert_eq!(v[7 * 512], 0xFF);
+        assert_eq!(
+            v[6 * 512 + 65_535 / 8],
+            0xFE,
+            "the last byte holds blocks 65528-65534"
+        );
+        assert_eq!(v[6 * 512 + 65_535 / 8 + 1], 0);
+        // A tiny request is raised to 64 blocks.
+        assert_eq!(blank_prodos_volume("tiny", 10).len(), 64 * 512);
+    }
+
+    #[test]
+    fn a_prodos_write_copies_the_buffer_it_names_even_above_page_zero_and_into_a_high_block() {
+        let mut sp = device(0x103);
+        let mut m = Ram((0..0x10000usize).map(|i| (i * 3 + 1) as u8).collect());
+        m.0[0x42] = 2;
+        m.0[0x43] = 0x70;
+        m.0[0x44] = 0x00;
+        m.0[0x45] = 0x34; // buffer $3400
+        m.0[0x46] = 0x02;
+        m.0[0x47] = 0x01; // block $0102
+        let expect: Vec<u8> = m.0[0x3400..0x3600].to_vec();
+        let mut r = regs();
+        sp.prodos_call(&mut m, &mut r);
+        assert!(!r.carry, "{:x}", r.a);
+        assert_eq!(&sp.units[0].data[0x102 * 512..0x103 * 512], &expect[..]);
+        // And a block past the end is refused.
+        m.0[0x47] = 0x02;
+        sp.prodos_call(&mut m, &mut r);
+        assert_eq!(r.a & 0xFF, err::BAD_BLOCK as u16);
+    }
+
+    #[test]
+    fn status_reports_the_block_count_in_three_or_four_bytes() {
+        let sp = device(0x0803);
+        let short = sp.status(1, 0, false, true).unwrap();
+        assert_eq!(short[1..], [0x03, 0x08, 0x00]);
+        let long = sp.status(1, 0, true, true).unwrap();
+        assert_eq!(long[1..], [0x03, 0x08, 0x00, 0x00]);
+        let dib = sp.status(1, 3, false, true).unwrap();
+        assert_eq!(dib[1..4], [0x03, 0x08, 0x00]);
+    }
+
+    #[test]
+    fn format_control_init_open_and_close_succeed_and_other_commands_do_not() {
+        let mut sp = device(2);
+        let mut m = Ram(vec![0; 0x10000]);
+        for command in 3..=6u8 {
+            m.0[0x100] = command;
+            m.0[0x101] = 0x00;
+            m.0[0x102] = 0x02;
+            m.0[0x200] = 3;
+            m.0[0x201] = 1;
+            let mut r = regs();
+            sp.smartport_call(&mut m, &mut r, 0x100, true);
+            assert!(!r.carry, "command {command}");
+        }
+        for command in [7u8, 8, 0x3F] {
+            m.0[0x100] = command;
+            let mut r = regs();
+            sp.smartport_call(&mut m, &mut r, 0x100, true);
+            assert!(r.carry, "command {command}");
+            assert_eq!(r.a & 0xFF, err::BAD_COMMAND as u16);
+        }
+    }
 }

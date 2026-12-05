@@ -24,6 +24,12 @@ exclude_re = [
     # whenever `now >= shifter_done`, so `underrun` cannot be set while `now < shifter_done` (`&&` -> `||`) and
     # `now == shifter_done` is never still pending (`<` -> `<=`).
     'iwm\.rs:(150:43: replace && with \|\||150:50: replace < with <=)',
+    # smartport.rs: `|` joins bit fields that cannot overlap (`$F0 | name length` of at most 15, the bytes of a
+    # little-endian word, the status flag bits, and the error code under a cleared low byte), so ^ agrees.
+    'smartport\.rs:(149:20|282:48|283:47|378:40|437:35|463:30): replace \| with \^',
+    # smartport.rs blank_prodos_volume: `data[h + 0x1C] = 0` and `data[h + 0x1D] = 0` store a zero into a vector that
+    # is already all zero, so a different index (h - 0x1C, h * 0x1C, ...) changes nothing.
+    'smartport\.rs:(151|152):12: replace \+ with [-*] in blank_prodos_volume',
     # memory.rs: `phys << 16 | a` and the like join bit fields that do not overlap, so | and ^ agree.
     'memory\.rs:(165:42|222:58|239:38|500:56): replace \| with \^',
     # gcr35.rs: `/` -> `*` makes each track about 1.2e10 cells (tens of GB): it killed a CI runner. Any test of
