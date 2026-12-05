@@ -131,6 +131,8 @@ Checked by running them in the emulator (the demos against videos of a real mach
 | Pirates! | An 8-bit Apple II game: keyboard and joystick, the copy-protection questions | Tested | Works (the menu drift is fixed) |
 | Montezuma GS | A modern IIgs game | Tested | Runs from a System 6 hard disk with 8 MB of RAM |
 | Rastan, Out of This World, Task Force | Native 16-bit games: shadowed Super Hi-Res, tight vertical-blank timing | TBC | |
+| California demo | A demo: graphics and sound | TBC | |
+| Gauntlet (Mindscape) | A game | TBC | |
 
 ## Tests
 
