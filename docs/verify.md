@@ -78,3 +78,7 @@ first byte as X, which is what `adb.rs` follows.
 - Stereo: even channel address plays left and odd right. The Hardware Reference does not say which side the demultiplexer
   puts channel 0 on, and The Gate's left and right levels are balanced in its recording, so that does not tell us either.
   Folding channels 2-7 onto 0 and 1 is how two-channel cards are described, not checked against software that uses them.
+
+- `$C069`: not in the Hardware Reference. The California Demo reads and writes it straight after `$C068`, as the high
+  byte of a 16-bit access to the State register. We return the floating bus (the last byte on the data bus) for a read
+  and ignore a write; whether the real bus holds the `$C068` byte or something else is not checked.

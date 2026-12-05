@@ -92,6 +92,10 @@ impl Hw {
                 self.bus_latch
             }
             0x68 => self.sw.state_register(),
+            // $C069 is nothing: a 16-bit access to the State register at $C068 (the California Demo does
+            // this) reads and writes the next address as its high byte. A read gets the floating bus and
+            // a write is lost. *(verify what the bus holds)*
+            0x69 => self.bus_latch,
             // $C071-$C07F read the last ROM bank: the firmware's BRK/IRQ/NMI vector stubs live here.
             0x71..=0x7F => self.rom[self.rom.len() - 0x10000 + 0xC000 + reg as usize],
             0x80..=0x8F => {
@@ -162,6 +166,7 @@ impl Hw {
             0x41 => self.irq.inten = value & 0x1F,
             0x47 => self.irq.clear_timer_flags(),
             0x68 => self.sw.set_state_register(value),
+            0x69 => {}
             0x70 => self.gameport.trigger(self.time),
             0x80..=0x8F => self.sw.language_card(addr, false),
             0xE0..=0xEF => self.iwm.write(reg as u8 & 0xF, value, self.time),
@@ -378,6 +383,13 @@ mod tests {
         h.irq.flags = 0xFF;
         assert_eq!(h.io_read(0xC047), 0);
         h.io_write(0xC047, 0);
+        // A 16-bit access to the State register also touches $C069, which is nothing.
+        h.bus_latch = 0x5A;
+        assert_eq!(h.io_read(0xC069), 0x5A, "the floating bus");
+        let state = h.io_read(0xC068);
+        h.io_write(0xC069, 0xFF);
+        assert_eq!(h.io_read(0xC068), state, "a write there changes nothing");
+        assert!(!h.unknown_io.contains_key(&0xC069));
         h.bus_latch = 0xC0;
         assert_eq!(
             h.io_read(0xC032),
