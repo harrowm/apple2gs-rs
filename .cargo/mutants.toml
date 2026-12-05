@@ -74,4 +74,6 @@ exclude_re = [
     'mod\.rs:345:13: replace \| with \^ in Gs::disk_call',
     # mod.rs disk_call: everything on line 351 is the --disk-trace line printed to stderr.
     'mod\.rs:351:\d+: .* in Gs::disk_call',
+    # switches.rs state_register: each term is a different single bit, so `|` and `^` agree.
+    'switches\.rs:(7[4-9]|80):13: replace \| with \^ in Switches::state_register',
 ]

@@ -220,4 +220,60 @@ mod tests {
         assert!(Shadow(0x08).shadows(1, 0x2000) && !Shadow(0x08).shadows(1, 0x6000));
         assert!(!Shadow(0x18).shadows(1, 0x2000) && Shadow(0x18).shadows(0, 0x2000));
     }
+
+    #[test]
+    fn a_reset_is_text_mode_with_language_card_bank_2() {
+        let s = Switches::reset();
+        assert!(s.text && s.lc_bank2);
+        assert!(!s.hires && !s.page2 && !s.lc_read_ram);
+    }
+
+    #[test]
+    fn each_shadow_bit_inhibits_exactly_its_own_area() {
+        let names: [fn(Shadow) -> bool; 7] = [
+            Shadow::text1_inhibited,
+            Shadow::hires1_inhibited,
+            Shadow::hires2_inhibited,
+            Shadow::shr_inhibited,
+            Shadow::aux_hires_inhibited,
+            Shadow::text2_inhibited,
+            Shadow::iolc_inhibited,
+        ];
+        for bit in 0..7 {
+            for (n, f) in names.iter().enumerate() {
+                assert_eq!(
+                    f(Shadow(1 << bit)),
+                    n == bit,
+                    "bit {bit} against accessor {n}"
+                );
+                assert_eq!(f(Shadow(!(1 << bit))), n != bit);
+            }
+        }
+    }
+
+    /// Every combination of the inhibit bits, against what the Hardware Reference says each bit does.
+    #[test]
+    fn shadowing_follows_the_inhibit_bits_in_both_banks() {
+        for bits in 0..=0x7Fu8 {
+            let sh = Shadow(bits);
+            let set = |b: u8| bits & b != 0;
+            for bank in 0..2usize {
+                let shr = bank == 1 && !set(0x08);
+                let aux_ok = bank == 0 || !set(0x10);
+                assert!(!sh.shadows(bank, 0x03FF));
+                assert_eq!(sh.shadows(bank, 0x0400), !set(0x01), "{bits:02x}");
+                assert_eq!(sh.shadows(bank, 0x07FF), !set(0x01));
+                assert_eq!(sh.shadows(bank, 0x0800), !set(0x20), "{bits:02x}");
+                assert_eq!(sh.shadows(bank, 0x0BFF), !set(0x20));
+                assert!(!sh.shadows(bank, 0x0C00));
+                assert_eq!(sh.shadows(bank, 0x2000), shr || (!set(0x02) && aux_ok));
+                assert_eq!(sh.shadows(bank, 0x3FFF), shr || (!set(0x02) && aux_ok));
+                assert_eq!(sh.shadows(bank, 0x4000), shr || (!set(0x04) && aux_ok));
+                assert_eq!(sh.shadows(bank, 0x5FFF), shr || (!set(0x04) && aux_ok));
+                assert_eq!(sh.shadows(bank, 0x6000), shr);
+                assert_eq!(sh.shadows(bank, 0x9FFF), shr);
+                assert!(!sh.shadows(bank, 0xA000));
+            }
+        }
+    }
 }
