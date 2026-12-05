@@ -1,6 +1,6 @@
 //! Windowed front end: `cargo run --release --features gui --bin apple2gs -- roms/ROM3.bin [disk.2mg|disk.po]`
 //!
-//! Runs the emulator in real time, shows the 640x400 frame, forwards typed keys, and plays audio.
+//! Runs the emulator in real time, shows the 720x480 frame (640x400 picture and border), forwards typed keys, and plays audio.
 use apple2gs_rs::machine::debug::Stop;
 use apple2gs_rs::machine::{FloppySlot, Gs, clock, video};
 use apple2gs_rs::settings::Settings;
@@ -72,7 +72,7 @@ const SCREEN_RESERVE: f32 = 130.0;
 /// Menu bar height used for the first window, before the real one has been measured.
 const MENU_HEIGHT_GUESS: f32 = 34.0;
 
-/// Window size that shows the 640x400 screen at `scale` with `chrome` (everything around the picture)
+/// Window size that shows the 720x480 screen at `scale` with `chrome` (everything around the picture)
 /// around it. A little slack keeps integer scaling from rounding the picture down a whole step.
 fn window_size(scale: f32, chrome: egui::Vec2) -> [f32; 2] {
     [

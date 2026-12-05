@@ -182,6 +182,15 @@ Apple II or border below it, as the real beam draws it. Before, an Apple II fram
 whole Super Hi-Res picture, so any host frame that landed in the window showed a black screen with a coloured
 border: a flicker every few seconds.
 
+## D27. The frame includes the border, drawn by the beam
+The frame is 720 x 480: the 640 x 400 picture (200 scan lines, each drawn twice) with a 40-pixel border all round,
+as a real monitor shows it (this supersedes D10's fixed 640 x 400 canvas). `Frame::pixel` still counts from the
+picture's corner. Every write to `$C034` is logged with its time (`Hw::border_log`, pruned to a few frames), and a
+border pixel is coloured by the log at the time the beam passes it (a pixel is 7/8 of a tick), so a program that
+changes the border part-way along a line gets stripes, as the X-Mas demo's scroller does. The canvas is shown once
+the bottom border is drawn (`FRAME_END`, scan line 226), not at the end of the 200th row. Apple II pictures leave the
+border showing round them. The border history is not saved in a state: a loaded state starts with its saved colour.
+
 ## D24. Fast-RAM refresh is a one-cycle stall every 50 ticks
 The Hardware Reference puts refresh at about 8% for programs in RAM, one cycle about every 3.5 us, hidden when the
 CPU runs ROM or the slow clock. `Hw::charge_access` adds one fast cycle (5 ticks) whenever a fast-RAM cycle starts

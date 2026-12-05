@@ -1,29 +1,49 @@
-//! The display: renders the Mega II/VGC video modes into a 640x400 RGB framebuffer.
+//! The display: renders the Mega II/VGC video modes and the border into a 720x480 RGB framebuffer.
 //!
 //! Modes: 40/80-column text, lo-res and double lo-res, hi-res and double hi-res, mixed text,
 //! and Super Hi-Res (320 and 640 pixels, per-scan-line palettes, colour fill).
 //!
-//! The canvas is 640x400. Super Hi-Res fills it (320-mode pixels are doubled across). The Apple II
-//! modes are 560x384 (280x192 doubled both ways) centred in a border of the border colour. *(Decision D10:
-//! the real border is wider; this keeps the canvas a fixed size.)*
+//! The picture is 640x400 (200 lines, each drawn twice) with a 40-pixel border all round, 720x480 in all.
+//! Super Hi-Res fills the picture (320-mode pixels are doubled across). The Apple II modes are 560x384
+//! (280x192 doubled both ways) centred in it, and the rest is border.
 //!
-//! The Apple II modes are built from memory at the moment of the call, a whole frame at a time.
-//! Super Hi-Res is drawn **as the beam passes**: after every instruction (and before every write into
-//! the SHR area) the pixels the beam has crossed since last time are drawn from the memory as it is
-//! now. A raster interrupt that changes the palette or control byte part-way down the screen, or a
-//! program that rewrites a palette entry in the middle of a line, therefore shows up where the real
-//! machine shows it. The finished frame is kept for `render_frame`.
+//! The picture is drawn **as the beam passes**: after every instruction (and before every write into
+//! the SHR area) the pixels the beam has crossed since last time are drawn from the memory and switches
+//! as they are now, in whichever mode is on. A raster interrupt that changes the palette or control byte
+//! part-way down the screen, a program that rewrites a palette entry in the middle of a line, or one that
+//! switches mode part-way down the frame, therefore shows up where the real machine shows it. The finished
+//! frame is kept for `render_frame`.
+//!
+//! The border colour is a timeline: every write to `$C034` is logged with its time (`Hw::border_log`), and
+//! the border pixels of a frame are looked up in it by the time the beam passes them. A program that changes
+//! the border part-way along a line (the X-Mas demo paints its scroller that way) gets stripes, as on a real
+//! monitor. A frame is shown once its bottom border has been drawn.
 
-use super::clock::{LINES_PER_FRAME, TICKS_PER_LINE};
+use super::clock::{LINES_PER_FRAME, TICKS_PER_FRAME, TICKS_PER_LINE};
 use super::font;
 use super::interrupts::DISPLAY_START;
 use super::memory::Hw;
 
-pub const WIDTH: usize = 640;
-pub const HEIGHT: usize = 400;
+/// The picture (200 lines, doubled) and the border round it, in pixels of the finished frame.
+pub const PICTURE_WIDTH: usize = 640;
+pub const PICTURE_HEIGHT: usize = 400;
+pub const BORDER_X: usize = 40;
+pub const BORDER_Y: usize = 40;
+pub const WIDTH: usize = PICTURE_WIDTH + 2 * BORDER_X;
+pub const HEIGHT: usize = PICTURE_HEIGHT + 2 * BORDER_Y;
+/// Scan lines of border above and below the 200 display lines (each is two pixel rows).
+const BORDER_LINES: u64 = (BORDER_Y / 2) as u64;
+/// Scan lines in the finished frame: the display and its border above and below.
+const VISIBLE_LINES: usize = HEIGHT / 2;
+/// The first scan line after the bottom border: the frame is complete when the beam gets here.
+pub(crate) const FRAME_END: u64 = DISPLAY_START + 200 + BORDER_LINES;
+/// A canvas pixel the border shows through (the canvas is 640x200 and has no border of its own).
+const BORDER: u32 = 0xFF00_0000;
+/// Apple II pictures sit this far into the 640 pixels of the picture, and this many rows down.
 const APPLE_X: usize = 40;
 /// Dots by which double hi-res lags hi-res on a composite monitor. *(verify)*
 const DHR_DELAY: usize = 1;
+#[cfg(test)]
 const APPLE_Y: usize = 8;
 
 /// The sixteen Apple II colours as the IIGS makes them, `0xRRGGBB` (Hardware Reference table 4-3).
@@ -46,8 +66,9 @@ pub struct Frame {
 }
 
 impl Frame {
+    /// The pixel at (`x`, `y`) of the 640x400 picture, inside the border.
     pub fn pixel(&self, x: usize, y: usize) -> u32 {
-        self.pixels[y * WIDTH + x]
+        self.pixels[(y + BORDER_Y) * WIDTH + x + BORDER_X]
     }
 }
 
@@ -76,6 +97,8 @@ pub struct ShrRaster {
     building: Vec<u32>,
     shown: Vec<u32>,
     shown_valid: bool,
+    /// The frame number (counted from power-on) of `shown`, to find its border in the log.
+    shown_frame: u64,
     /// The next absolute scan line to draw when the display is not Super Hi-Res.
     apple_next: u64,
 }
@@ -86,11 +109,26 @@ impl ShrRaster {
             line,
             x: 0,
             fill_last: 0,
-            building: vec![0; WIDTH * 200],
-            shown: vec![0; WIDTH * 200],
+            building: vec![0; PICTURE_WIDTH * 200],
+            shown: vec![0; PICTURE_WIDTH * 200],
             shown_valid: false,
+            shown_frame: 0,
             apple_next: line,
         }
+    }
+}
+
+impl ShrRaster {
+    /// The beam has finished the bottom border of the frame it is on: that frame is now the one shown.
+    fn finish_frame(&mut self) {
+        self.finish_frame_at(self.line);
+    }
+
+    fn finish_frame_at(&mut self, line: u64) {
+        std::mem::swap(&mut self.building, &mut self.shown);
+        self.building.copy_from_slice(&self.shown);
+        self.shown_valid = true;
+        self.shown_frame = line / LINES_PER_FRAME;
     }
 }
 
@@ -129,11 +167,11 @@ impl Hw {
             let frame_line = r.line % LINES_PER_FRAME;
             let row = frame_line.wrapping_sub(DISPLAY_START);
             let end_x = if r.line < target {
-                WIDTH
+                PICTURE_WIDTH
             } else {
                 let tick = now % TICKS_PER_LINE;
-                (tick.saturating_sub(ACTIVE_START) * WIDTH as u64 / ACTIVE_TICKS).min(WIDTH as u64)
-                    as usize
+                (tick.saturating_sub(ACTIVE_START) * PICTURE_WIDTH as u64 / ACTIVE_TICKS)
+                    .min(PICTURE_WIDTH as u64) as usize
             };
             if row < 200 && end_x > r.x {
                 let row = row as usize;
@@ -143,7 +181,7 @@ impl Hw {
                     x0,
                     end_x,
                     &mut last,
-                    &mut r.building[row * WIDTH..(row + 1) * WIDTH],
+                    &mut r.building[row * PICTURE_WIDTH..(row + 1) * PICTURE_WIDTH],
                 );
                 r.fill_last = last;
                 r.x = end_x;
@@ -152,10 +190,8 @@ impl Hw {
                 break;
             }
             // The line is finished.
-            if row == 199 {
-                std::mem::swap(&mut r.building, &mut r.shown);
-                r.building.copy_from_slice(&r.shown);
-                r.shown_valid = true;
+            if frame_line == FRAME_END - 1 {
+                r.finish_frame();
             }
             r.line += 1;
             r.x = 0;
@@ -183,14 +219,18 @@ impl Hw {
         let flash = (now / (super::clock::MASTER_HZ as u64 / 2)) % 2 == 0;
         let mode = self.video_mode();
         while ready.is_some_and(|last| r.apple_next <= last) {
-            let row = (r.apple_next % LINES_PER_FRAME).wrapping_sub(DISPLAY_START);
+            let frame_line = r.apple_next % LINES_PER_FRAME;
+            let row = frame_line.wrapping_sub(DISPLAY_START);
+            if frame_line == FRAME_END {
+                r.finish_frame_at(r.apple_next);
+            }
             if row < 200 {
                 let row = row as usize;
                 // The Apple II picture is 192 lines, centred in the 200-line display, with the border
-                // colour (as it is when the line is drawn) round it. Every row goes into the same canvas
-                // as Super Hi-Res, so a program can switch between them part-way down the frame.
-                let out = &mut r.building[row * WIDTH..(row + 1) * WIDTH];
-                out.fill(APPLE_COLORS[(self.border & 0xF) as usize]);
+                // showing through round it. Every row goes into the same canvas as Super Hi-Res, so a
+                // program can switch between them part-way down the frame.
+                let out = &mut r.building[row * PICTURE_WIDTH..(row + 1) * PICTURE_WIDTH];
+                out.fill(BORDER);
                 if (4..196).contains(&row) {
                     let line = row - 4;
                     let line_mode = if self.sw.mixed && line >= 160 && mode != Mode::Text {
@@ -201,11 +241,6 @@ impl Hw {
                     let mut px = [0u32; 560];
                     self.render_apple_line(line_mode, line, flash, &mut px);
                     out[APPLE_X..APPLE_X + 560].copy_from_slice(&px);
-                }
-                if row == 199 {
-                    std::mem::swap(&mut r.building, &mut r.shown);
-                    r.building.copy_from_slice(&r.shown);
-                    r.shown_valid = true;
                 }
             }
             r.apple_next += 1;
@@ -267,29 +302,21 @@ impl Hw {
 
     /// Render the whole picture. `flash` is the state of the flashing-character phase.
     pub fn render_frame(&self, flash: bool) -> Frame {
-        let border = APPLE_COLORS[(self.border & 0xF) as usize];
-        let mut pixels = vec![border; WIDTH * HEIGHT];
+        // The 640x200 picture, with BORDER where the border shows through.
+        let mut canvas = vec![BORDER; PICTURE_WIDTH * 200];
+        let mut frame = None;
         match self.video_mode() {
             // The last complete frame the beam drew, whatever mix of modes it was in.
             _ if self.raster.as_ref().is_some_and(|r| r.shown_valid) => {
                 let r = self.raster.as_ref().unwrap();
-                // The raster canvas is 200 lines; double them to the 400-line frame.
-                for line in (0..200).rev() {
-                    let row = r.shown[line * WIDTH..(line + 1) * WIDTH].to_vec();
-                    for dy in 0..2 {
-                        let y = line * 2 + dy;
-                        pixels[y * WIDTH..(y + 1) * WIDTH].copy_from_slice(&row);
-                    }
-                }
+                canvas.copy_from_slice(&r.shown);
+                frame = Some(r.shown_frame);
             }
             Mode::SuperHiRes => {
                 for line in 0..200 {
                     let mut row = [0u32; 640];
                     self.render_shr_line(line, &mut row);
-                    for dy in 0..2 {
-                        let y = line * 2 + dy;
-                        pixels[y * WIDTH..(y + 1) * WIDTH].copy_from_slice(&row);
-                    }
+                    canvas[line * PICTURE_WIDTH..(line + 1) * PICTURE_WIDTH].copy_from_slice(&row);
                 }
             }
             mode => {
@@ -301,15 +328,74 @@ impl Hw {
                         mode
                     };
                     self.render_apple_line(line_mode, line, flash, &mut row);
-                    for dy in 0..2 {
-                        let y = APPLE_Y + line * 2 + dy;
-                        let start = y * WIDTH + APPLE_X;
-                        pixels[start..start + 560].copy_from_slice(&row);
-                    }
+                    let start = (line + 4) * PICTURE_WIDTH + APPLE_X;
+                    canvas[start..start + 560].copy_from_slice(&row);
                 }
             }
         }
+        let border = self.border_pixels(frame);
+        let mut pixels = vec![0u32; WIDTH * HEIGHT];
+        for y in 0..HEIGHT {
+            for x in 0..WIDTH {
+                let in_picture = (BORDER_X..BORDER_X + PICTURE_WIDTH).contains(&x)
+                    && (BORDER_Y..BORDER_Y + PICTURE_HEIGHT).contains(&y);
+                let mut p = if in_picture {
+                    canvas[(y - BORDER_Y) / 2 * PICTURE_WIDTH + x - BORDER_X]
+                } else {
+                    BORDER
+                };
+                if p == BORDER {
+                    p = border[y / 2 * WIDTH + x];
+                }
+                pixels[y * WIDTH + x] = p;
+            }
+        }
         Frame { pixels }
+    }
+
+    /// Note a write of colour `colour` to the border register at the current time.
+    pub(crate) fn log_border(&mut self, colour: u8) {
+        if self.border_log.last().map(|e| e.1) == Some(colour) {
+            return;
+        }
+        self.border_log.push((self.time, colour));
+        if self.border_log.len() > 8192 {
+            // Keep a few frames, and the colour in force at the start of them.
+            let cutoff = self.time.saturating_sub(4 * TICKS_PER_FRAME);
+            let keep_from = self
+                .border_log
+                .partition_point(|e| e.0 < cutoff)
+                .saturating_sub(1);
+            self.border_log.drain(..keep_from);
+        }
+    }
+
+    /// The border colour at every pixel of every scan line of frame `frame` (`VISIBLE_LINES` lines of
+    /// `WIDTH` pixels, from `BORDER_LINES` above the display), by when the beam passes it. With no frame
+    /// (nothing has been drawn by the beam yet) the border is the colour it is now.
+    fn border_pixels(&self, frame: Option<u64>) -> Vec<u32> {
+        let now = APPLE_COLORS[(self.border & 0xF) as usize];
+        let mut out = vec![now; WIDTH * VISIBLE_LINES];
+        let (Some(frame), false) = (frame, self.border_log.is_empty()) else {
+            return out;
+        };
+        let log = &self.border_log;
+        let first_line = (frame * LINES_PER_FRAME + DISPLAY_START) as i64 - BORDER_LINES as i64;
+        let mut next = 0;
+        for line in 0..VISIBLE_LINES {
+            // The tick at which this line's picture starts (pixel `BORDER_X`).
+            let base = (first_line + line as i64) * TICKS_PER_LINE as i64 + ACTIVE_START as i64;
+            for x in 0..WIDTH {
+                // One pixel is 7/8 of a tick.
+                let tick = base + (x as i64 - BORDER_X as i64) * 7 / 8;
+                while next < log.len() && log[next].0 as i64 <= tick {
+                    next += 1;
+                }
+                let colour = log[next.saturating_sub(1)].1;
+                out[line * WIDTH + x] = APPLE_COLORS[usize::from(colour & 0xF)];
+            }
+        }
+        out
     }
 
     /// One byte of the Mega II's main (`aux = false`) or auxiliary RAM.
@@ -558,7 +644,6 @@ impl Hw {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::machine::interrupts::VBL_LINE;
 
     fn hw() -> Hw {
         Hw::new(vec![0; 0x40000], 1024).unwrap()
@@ -753,7 +838,7 @@ mod tests {
         let base = 3 * LINES_PER_FRAME;
         let at_line = |abs: u64| abs * TICKS_PER_LINE + ACTIVE_START + 1;
         h.raster_to(at_line(base));
-        for abs in base..=base + DISPLAY_START + 200 {
+        for abs in base..=base + FRAME_END + 1 {
             if abs == base + DISPLAY_START + 4 + 96 {
                 h.sw.text = false;
                 h.sw.hires = true; // switch to hires half way down the picture
@@ -849,23 +934,23 @@ mod tests {
         h.slow_ram[0x1_2000..0x1_2000 + 160 * 200].fill(0x11);
         set_colour1(&mut h, 0x0F00);
         beam_to(&mut h, DISPLAY_START, 0);
-        beam_to(&mut h, VBL_LINE, 0);
+        beam_to(&mut h, FRAME_END + 1, 0);
         assert_eq!(h.render_frame(false).pixel(10, 10), 0xFF0000);
         // The X-Mas demo turns Super Hi-Res off for about a millisecond each frame, below the picture.
         h.newvideo = 0x01;
-        beam_to(&mut h, VBL_LINE + 3, 0);
+        beam_to(&mut h, FRAME_END + 4, 0);
         assert_eq!(
             h.render_frame(false).pixel(10, 10),
             0xFF0000,
             "still the last frame"
         );
         h.newvideo = 0x80;
-        beam_to(&mut h, VBL_LINE + 6, 0);
+        beam_to(&mut h, FRAME_END + 8, 0);
         assert_eq!(h.render_frame(false).pixel(10, 10), 0xFF0000);
         // Left off for a whole frame, the Apple II picture takes over.
         h.newvideo = 0x01;
         h.slow_ram[0x400..0x800].fill(0xA0);
-        for line in VBL_LINE..VBL_LINE + 270 {
+        for line in FRAME_END..FRAME_END + 270 {
             beam_to(&mut h, line, ACTIVE_START + 1);
         }
         assert_ne!(h.render_frame(false).pixel(10, 10), 0xFF0000);
@@ -879,7 +964,7 @@ mod tests {
         beam_to(&mut h, DISPLAY_START, 0);
         beam_to(&mut h, DISPLAY_START + 100, 0); // lines 0..99 drawn red
         set_colour1(&mut h, 0x000F); // blue for the rest
-        beam_to(&mut h, VBL_LINE, 0);
+        beam_to(&mut h, FRAME_END + 1, 0);
         let f = h.render_frame(false);
         assert_eq!(
             f.pixel(10, 2 * 99),
@@ -897,7 +982,7 @@ mod tests {
         beam_to(&mut h, DISPLAY_START, 0);
         beam_to(&mut h, DISPLAY_START + 5, ACTIVE_START + ACTIVE_TICKS / 2);
         set_colour1(&mut h, 0x000F);
-        beam_to(&mut h, VBL_LINE, 0);
+        beam_to(&mut h, FRAME_END + 1, 0);
         let f = h.render_frame(false);
         assert_eq!(
             f.pixel(100, 10),
@@ -1029,5 +1114,151 @@ mod tests {
             "MouseText comes from its own glyphs"
         );
         assert_eq!(h.glyph_row(0x7F, 0, false), (0x7F, false));
+    }
+
+    /// The raw frame pixel at (`x`, `y`) of the whole `WIDTH` x `HEIGHT` frame, border included.
+    fn raw(f: &Frame, x: usize, y: usize) -> u32 {
+        f.pixels[y * WIDTH + x]
+    }
+
+    #[test]
+    fn the_frame_is_the_picture_with_a_border_all_round() {
+        assert_eq!((WIDTH, HEIGHT), (720, 480));
+        assert_eq!(BORDER_X + PICTURE_WIDTH + BORDER_X, WIDTH);
+        assert_eq!(BORDER_Y + PICTURE_HEIGHT + BORDER_Y, HEIGHT);
+        let mut h = hw();
+        h.border = 0x0C;
+        h.border_log.push((1, 0x0C));
+        let f = h.render_frame(false);
+        assert_eq!(f.pixels.len(), WIDTH * HEIGHT);
+        // The picture's corner is inside the border: Frame::pixel counts from there.
+        assert_eq!(f.pixel(0, 0), raw(&f, BORDER_X, BORDER_Y));
+        assert_eq!(raw(&f, 0, 0), APPLE_COLORS[12], "the border corner");
+        assert_eq!(raw(&f, WIDTH - 1, HEIGHT - 1), APPLE_COLORS[12]);
+    }
+
+    #[test]
+    fn border_writes_during_the_beams_pass_colour_the_pixels_it_was_drawing() {
+        let mut h = shr();
+        h.slow_ram[0x1_2000..0x1_2000 + 160 * 200].fill(0x11);
+        beam_to(&mut h, DISPLAY_START, 0);
+        // On scan line 210 (in the bottom border), colour 4 from before the line's picture time, and colour
+        // 15 from pixel 360 (a pixel is 7/8 of a tick).
+        let base = 210 * TICKS_PER_LINE + ACTIVE_START;
+        h.time = base - 100;
+        h.log_border(4);
+        h.time = base + (360 - BORDER_X as u64) * 7 / 8;
+        h.log_border(15);
+        h.time = 214 * TICKS_PER_LINE;
+        h.log_border(1);
+        beam_to(&mut h, FRAME_END + 1, 0);
+        let f = h.render_frame(false);
+        let y = (210 + BORDER_LINES - DISPLAY_START) as usize * 2;
+        assert_eq!(raw(&f, 0, y), APPLE_COLORS[4]);
+        assert_eq!(raw(&f, 359, y), APPLE_COLORS[4]);
+        assert_eq!(raw(&f, 360, y), APPLE_COLORS[15]);
+        assert_eq!(
+            raw(&f, WIDTH - 1, y + 1),
+            APPLE_COLORS[15],
+            "both rows of the line"
+        );
+        assert_eq!(
+            raw(&f, 100, y + 2),
+            APPLE_COLORS[15],
+            "the next line starts with it still on"
+        );
+        let y214 = y + 8;
+        assert_eq!(
+            raw(&f, 100, y214),
+            APPLE_COLORS[1],
+            "changed at the start of line 214"
+        );
+    }
+
+    #[test]
+    fn the_side_borders_of_a_picture_line_show_the_border_as_the_beam_passed_them() {
+        let mut h = shr();
+        h.slow_ram[0x1_2000..0x1_2000 + 160 * 200].fill(0x11);
+        set_colour1(&mut h, 0x0F00);
+        beam_to(&mut h, DISPLAY_START, 0);
+        h.time = (DISPLAY_START + 100) * TICKS_PER_LINE;
+        h.log_border(9);
+        beam_to(&mut h, FRAME_END + 1, 0);
+        let f = h.render_frame(false);
+        let y_of = |row: u64| (BORDER_Y as u64 + row * 2) as usize;
+        assert_eq!(
+            raw(&f, 5, y_of(50)),
+            APPLE_COLORS[0],
+            "left border before the change"
+        );
+        assert_eq!(raw(&f, WIDTH - 5, y_of(50)), APPLE_COLORS[0]);
+        assert_eq!(
+            raw(&f, 5, y_of(150)),
+            APPLE_COLORS[9],
+            "left border after it"
+        );
+        assert_eq!(raw(&f, WIDTH - 5, y_of(150)), APPLE_COLORS[9]);
+        assert_eq!(
+            raw(&f, BORDER_X + 10, y_of(150)),
+            0xFF0000,
+            "the picture is not border"
+        );
+    }
+
+    #[test]
+    fn an_apple_ii_picture_has_the_border_colour_round_it_in_the_frame() {
+        let mut h = hw();
+        h.sw.text = true;
+        h.slow_ram[0x400..0x800].fill(0xA0);
+        h.border_log.clear();
+        h.border_log.push((0, 6));
+        h.border = 6;
+        // Run a whole frame of the Apple II display, then render it.
+        for line in 0..FRAME_END + 2 {
+            beam_to(&mut h, line, ACTIVE_START + 1);
+        }
+        let f = h.render_frame(false);
+        let y = BORDER_Y + 4 * 2 + 1; // the picture's own top: row 4 is the first Apple II line
+        assert_eq!(
+            raw(&f, BORDER_X + 10, BORDER_Y + 2),
+            APPLE_COLORS[6],
+            "above the 192 lines"
+        );
+        assert_eq!(
+            raw(&f, BORDER_X + 5, y),
+            APPLE_COLORS[6],
+            "left of the 560 pixels"
+        );
+        assert_eq!(
+            raw(&f, BORDER_X + APPLE_X + 100, y),
+            APPLE_COLORS[0],
+            "text background"
+        );
+        assert_eq!(
+            raw(&f, BORDER_X + PICTURE_WIDTH - 5, y),
+            APPLE_COLORS[6],
+            "right of them"
+        );
+    }
+
+    #[test]
+    fn the_border_log_ignores_repeats_and_forgets_old_changes_but_keeps_the_colour_in_force() {
+        let mut h = hw();
+        h.time = 100;
+        h.log_border(0); // already colour 0
+        assert_eq!(h.border_log.len(), 1);
+        h.log_border(3);
+        h.log_border(3);
+        assert_eq!(h.border_log, [(0, 0), (100, 3)]);
+        for i in 0..9000u64 {
+            h.time = 200 + i * 1000;
+            h.log_border((i % 2) as u8 + 5);
+        }
+        assert!(h.border_log.len() < 9000, "pruned");
+        // Nothing is dropped from the last four frames, and the oldest kept entry gives the colour
+        // in force when they began.
+        assert!(h.border_log.windows(2).all(|w| w[0].0 < w[1].0));
+        assert_eq!(h.border_log.last().unwrap().0, 200 + 8999 * 1000);
+        assert!(h.border_log.len() > 100);
     }
 }

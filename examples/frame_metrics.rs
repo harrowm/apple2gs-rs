@@ -57,7 +57,8 @@ fn main() {
             use std::io::Write;
             // Map our 640x400 picture into the recording's 640x360 frame: its picture is 0.654 wide and
             // 0.826 tall of ours (measured from the globe's corner bulbs), centred at x 320, offset 14.3.
-            let w = apple2gs_rs::machine::video::WIDTH;
+            use apple2gs_rs::machine::video;
+            let w = video::WIDTH;
             let mut small = Vec::with_capacity(160 * 90);
             for y in 0..90 {
                 for x in 0..160 {
@@ -70,7 +71,7 @@ fn main() {
                     while (yy as f64) < oy + hh && yy < 400 {
                         let mut xx = (ox - hw).floor().max(0.0) as usize;
                         while (xx as f64) < ox + hw && xx < 640 {
-                            sum += l[yy * w + xx];
+                            sum += l[(yy + video::BORDER_Y) * w + xx + video::BORDER_X];
                             count += 1;
                             xx += 1;
                         }

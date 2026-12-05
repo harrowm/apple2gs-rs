@@ -10,7 +10,8 @@ fn rom3_start_screen_renders_text_on_the_text_background() {
     assert!(colours.len() >= 2, "text and background colours");
     // Some text pixels land in the bottom half, where the copyright lines are.
     let fg = apple2gs_rs::machine::video::APPLE_COLORS[(gs.hw.tbcolor >> 4) as usize];
-    let lit = frame.pixels[320 * 640..]
+    let lit = frame.pixels
+        [apple2gs_rs::machine::video::HEIGHT / 2 * apple2gs_rs::machine::video::WIDTH..]
         .iter()
         .filter(|&&p| p == fg)
         .count();

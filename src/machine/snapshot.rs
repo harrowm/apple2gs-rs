@@ -175,6 +175,8 @@ impl Gs {
         hw.monocolor = s.monocolor;
         hw.langsel = s.langsel;
         hw.border = s.border;
+        // The border's history is not saved: it starts again from the colour it was.
+        hw.border_log = vec![(0, s.border & 0xF)];
         hw.time = s.time;
         hw.bus_latch = s.bus_latch;
         hw.refresh_due = s.refresh_due;

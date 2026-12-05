@@ -83,6 +83,9 @@ pub struct Hw {
     pub langsel: u8,
     /// Border colour and clock control (`$C034`).
     pub border: u8,
+    /// Every change of the border colour with the time it happened, for the border the beam draws
+    /// (see `video.rs`). Starts with the power-on colour.
+    pub(crate) border_log: Vec<(u64, u8)>,
     /// Master clock in 14M ticks.
     pub time: u64,
     /// The last byte seen on the data bus (what an unmapped read returns).
@@ -133,6 +136,7 @@ impl Hw {
             newvideo: 0,
             tbcolor: 0,
             border: 0,
+            border_log: vec![(0, 0)],
             monocolor: 0,
             langsel: 0,
             raster: None,

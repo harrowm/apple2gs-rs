@@ -127,6 +127,7 @@ impl Hw {
             0x33 => self.clock_data = value,
             0x34 => {
                 self.border = value & 0x7F;
+                self.log_border(value & 0xF);
                 // Bit 5 stays set while the chip is selected: the ROM sends every byte of a
                 // transaction with $A0 (or $E0 to read) and ends it by writing $00. *(verify)*
                 let selected = value & 0x20 != 0;
