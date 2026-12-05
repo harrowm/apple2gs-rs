@@ -106,6 +106,32 @@ the 8 disks above. Start from the folder with the disks in it.
 - *More memory:* Run → Memory (256 KB to 8 MB; 1 MB is a ROM 03's own RAM). Changing it restarts the machine.
 - Details of what was tried and verified are in `docs/compat.md`.
 
+## What has been tried
+
+Checked by running them in the emulator (the demos against videos of a real machine). Details are in `docs/compat.md`.
+**TBC** means not tried yet: we will work through those as disks turn up.
+
+| What | Tried for | Status | Result |
+|---|---|---|---|
+| Tom Harte's SingleStepTests 65816 | CPU instructions, flags and bus cycles (in the `m65c816` crate) | Tested | 5.08 million cases pass |
+| Apple Dealer Diagnostics disk | ROM, speed and interrupts, memory banks, ADB, disk drives, sound | Tested | All the tests run |
+| Apple IIgs Diagnostics v2.2, v3.0, v3.1 | The same subsystems on the other dealer disks | TBC | |
+| Apple Service Diagnostic v4.1 | Hardware checks shared by the IIe, IIc and IIgs | TBC | |
+| ROM self-test (Open Apple + Option + Control + Reset) | Mega II, VGC and motherboard RAM start-up | TBC | |
+| GS/OS (System 6.0.2) | Installing onto a hard disk and booting from it: SmartPort, ProDOS blocks, mouse, Super Hi-Res | Tested | Works |
+| Hard disk (SCSI card) | Creating a volume, reading and writing files | Tested | Works |
+| 3.5" disk | Reading and writing (GS/OS, formatting, copying) | Tested | Works; writes go to the image file |
+| 5.25" disk | Reading and writing (DOS 3.3, ProDOS) | Tested | Works; writes go to the image file |
+| CPU Speed (`Gsinf32b.2mg`) | Clock speed, and the effect of the speed settings | Tested | Runs; the disk motor slows the CPU to 1 MHz |
+| FTA demos: Modulae, Nucleus | Sound and graphics, compared with YouTube videos of a real IIgs | Tested | Run; Nucleus needs 2 MB |
+| FTA X-Mas Demo | Sound and graphics | TBC | |
+| The Gate (Seven Hills Software) | Synchronised audio and Super Hi-Res | TBC | |
+| SynthLAB, NoiseTracker, SoundSmith | Multi-voice playback on the Ensoniq chip: oscillators, interrupts, sound RAM | TBC | |
+| Prince of Persia | Apple II compatibility, changing the CPU speed, the falling-potion colour effect | Tested | Works |
+| Pirates! | An 8-bit Apple II game: keyboard and joystick, the copy-protection questions | Tested | Works (the menu drift is fixed) |
+| Montezuma GS | A modern IIgs game | Tested | Runs from a System 6 hard disk with 8 MB of RAM |
+| Rastan, Out of This World, Task Force | Native 16-bit games: shadowed Super Hi-Res, tight vertical-blank timing | TBC | |
+
 ## Tests
 
 `cargo test` runs the unit tests. Tests that need the ROM skip themselves when `roms/ROM3.bin` is absent;
