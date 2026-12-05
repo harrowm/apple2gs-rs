@@ -255,7 +255,7 @@ audio device, key mapping) that needs a display and a sound card to run, so the 
 settings file, is measured without a ROM, as CI does: 98.4% of lines, with a floor per module in `coverage-floors.txt`.
 Counting the shell too would read about 85%.
 
-D31: Stereo sound is a hardware option, on by default (Hardware > "Stereo sound card (J25)", saved in the settings as
+D31: Stereo sound is an option, on by default (Sound > "Stereo", saved in the settings as
 `stereo`). The DOC gives every oscillator a channel address in control bits 7-4 and the machine wires the low three to
 the 7-pin J25 connector for an optional external demultiplexer (Hardware Reference, Table 5-5 and Figure 5-10); the
 built-in jack sums everything to mono. So `doc5503.rs` keeps two extra mixes beside the mono one, left (even channel

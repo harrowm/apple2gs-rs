@@ -406,6 +406,11 @@ impl App {
                     }
                     ui.checkbox(&mut self.muted, "Mute");
                     ui.add(egui::Slider::new(&mut self.volume, 0.0..=1.0).text("volume"));
+                    ui.checkbox(&mut self.stereo, "Stereo")
+                        .on_hover_text(
+                            "Oscillators on even channels play left and odd ones right, as with a stereo card on the \
+                             sound connector. Off: the built-in mono jack, everything summed.",
+                        );
                     ui.label("Sound plays at normal speed or slower.");
                 });
                 ui.menu_button("Hardware", |ui| {
@@ -414,11 +419,6 @@ impl App {
                         self.paused = false;
                         ui.close();
                     }
-                    ui.checkbox(&mut self.stereo, "Stereo sound card (J25)")
-                        .on_hover_text(
-                            "A stereo card on the sound connector: oscillators on even channels play \
-                             left, odd ones right. Off: the built-in mono jack, everything summed.",
-                        );
                     ui.checkbox(&mut self.gs.hw.ntsc, "NTSC colour (composite artifacts)")
                         .on_hover_text(
                             "Draw hi-res and double hi-res as a composite colour monitor does: \

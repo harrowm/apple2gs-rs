@@ -125,7 +125,7 @@ Checked by running them in the emulator (the demos against videos of a real mach
 | CPU Speed (`Gsinf32b.2mg`) | Clock speed, and the effect of the speed settings | Tested | Runs; the disk motor slows the CPU to 1 MHz |
 | FTA demos: Modulae, Nucleus | Sound and graphics, compared with YouTube videos of a real IIgs | Tested | Run; Nucleus needs 2 MB |
 | FTA X-Mas Demo | Screens in order against a video of a real IIgs; the menu with snow and the carol | Partly | Runs; the periodic blank-screen flicker is fixed. Intro tearing and the music are still TBC |
-| The Gate (Seven Hills Software) | Synchronised audio and Super Hi-Res | TBC | |
+| The Gate (Seven Hills Software) | Synchronised audio and Super Hi-Res | Tested | Plays into the dungeon with stereo music (Sound > Stereo). Music tempo is 5-10% faster than the two recordings we have, one of which is also lower in pitch, so left alone |
 | SynthLAB, NoiseTracker, SoundSmith | Multi-voice playback on the Ensoniq chip: oscillators, interrupts, sound RAM | TBC | |
 | Prince of Persia | Apple II compatibility, changing the CPU speed, the falling-potion colour effect | Tested | Works |
 | Pirates! | An 8-bit Apple II game: keyboard and joystick, the copy-protection questions | Tested | Works (the menu drift is fixed) |
