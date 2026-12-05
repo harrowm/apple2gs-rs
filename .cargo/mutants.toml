@@ -76,4 +76,7 @@ exclude_re = [
     'mod\.rs:351:\d+: .* in Gs::disk_call',
     # switches.rs state_register: each term is a different single bit, so `|` and `^` agree.
     'switches\.rs:(7[4-9]|80):13: replace \| with \^ in Switches::state_register',
+    # adb.rs: the strobe flag and a 7-bit code, the two bytes of a mouse pair, a micro address's two bytes and
+    # the three disjoint enable bits are joined with `|` where `^` gives the same value.
+    'adb\.rs:(120:48|170:37|171:37|248:61|292:54|292:76): replace \| with \^ in Adb::',
 ]

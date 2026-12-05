@@ -564,4 +564,86 @@ mod tests {
         );
         assert_eq!(ask(&mut adb, &[0x09, 0x00, 0x10]), 0, "below it reads 0");
     }
+
+    #[test]
+    fn a_key_code_already_at_128_or_more_keeps_its_strobe_bit() {
+        let mut adb = Adb::default();
+        adb.key_down(0xC1);
+        adb.key_down(0xC2);
+        assert_eq!(adb.read_key(), 0xC1);
+        adb.clear_strobe();
+        assert_eq!(adb.read_key(), 0xC2, "the one typed ahead");
+    }
+
+    #[test]
+    fn the_key_full_flag_follows_the_strobe() {
+        let mut adb = Adb::default();
+        assert_eq!(adb.read_status() & status::KEY_FULL, 0, "nothing typed");
+        adb.key_down(b'A');
+        assert_ne!(adb.read_status() & status::KEY_FULL, 0);
+        adb.clear_strobe();
+        assert_eq!(adb.read_key(), 0x41, "the code stays, the strobe is clear");
+        assert_eq!(adb.read_status() & status::KEY_FULL, 0);
+    }
+
+    #[test]
+    fn only_the_three_enable_bits_of_the_status_register_can_be_written() {
+        let mut adb = Adb::default();
+        adb.write_status(0xFF);
+        assert_eq!(adb.read_status(), 0x54);
+        adb.write_status(0x00);
+        assert_eq!(adb.read_status(), 0);
+        for bit in [
+            status::MOUSE_IRQ_EN,
+            status::DATA_IRQ_EN,
+            status::KEY_IRQ_EN,
+        ] {
+            adb.write_status(bit);
+            assert_eq!(adb.read_status(), bit);
+        }
+    }
+
+    /// Every combination of pending sources and enables: it interrupts when an enabled source is pending.
+    #[test]
+    fn the_interrupt_line_is_any_pending_source_that_is_enabled() {
+        for pending in 0..8u8 {
+            for enables in 0..8u8 {
+                let mut adb = Adb::default();
+                let mut want = false;
+                if pending & 1 != 0 {
+                    adb.mouse_move(1, 1);
+                    want |= enables & 1 != 0;
+                }
+                if pending & 2 != 0 {
+                    adb.write_data(0x0B);
+                    adb.set_time(FIRST_BYTE_DELAY);
+                    want |= enables & 2 != 0;
+                }
+                if pending & 4 != 0 {
+                    adb.key_down(b'A');
+                    want |= enables & 4 != 0;
+                }
+                adb.write_status(
+                    if enables & 1 != 0 {
+                        status::MOUSE_IRQ_EN
+                    } else {
+                        0
+                    } | if enables & 2 != 0 {
+                        status::DATA_IRQ_EN
+                    } else {
+                        0
+                    } | if enables & 4 != 0 {
+                        status::KEY_IRQ_EN
+                    } else {
+                        0
+                    },
+                );
+                assert_eq!(
+                    adb.irq(),
+                    want,
+                    "pending {pending:03b} enables {enables:03b}"
+                );
+            }
+        }
+    }
 }
