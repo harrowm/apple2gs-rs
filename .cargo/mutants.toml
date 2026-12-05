@@ -8,4 +8,12 @@ exclude_globs = ["src/bin/**", "src/machine/video.rs"]
 # Mutants that cannot be told apart from the original code go here, each checked by hand, with the
 # line and column in the pattern so a real mutant on the same line is not hidden. Refresh the
 # numbers after code above them moves with `cargo mutants --list --re 'with \^'`.
-exclude_re = []
+exclude_re = [
+    # io.rs: a status read is `flag | low`, with `low` masked to seven bits, so | and ^ agree.
+    'io\.rs:(19|2\d|3[0-3]):\d+: replace \| with \^ in Hw::io_read',
+    # io.rs: `(reg - 0x64) & 3` and `(reg + 0x64) & 3` are the same axis (0x64 is a multiple of 4).
+    'io\.rs:84:66: replace - with \+ in Hw::io_read',
+    # io.rs: the two VGC enable bits (0x02, 0x04) and the vertical-count bit 7 never overlap what they join.
+    'io\.rs:153:60: replace \| with \^ in Hw::io_write',
+    'io\.rs:221:50: replace \| with \^ in Hw::horizontal_counter',
+]

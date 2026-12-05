@@ -424,4 +424,188 @@ mod tests {
         h.io_write(0xC034, 0x00);
         assert_eq!(h.rtc.bram[0x15], 0x6B);
     }
+
+    #[test]
+    fn every_modelled_register_is_routed_to_its_device() {
+        let mut h = hw();
+        let reads = (0x00..=0x1Fu16)
+            .chain([
+                0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x29, 0x2B, 0x2D, 0x2E, 0x2F,
+            ])
+            .chain([
+                0x30, 0x31, 0x33, 0x34, 0x35, 0x36, 0x41, 0x46, 0x47, 0x60, 0x68, 0x70,
+            ])
+            .chain(0x38..=0x3F)
+            .chain(0x50..=0x5F)
+            .chain(0x61..=0x67)
+            .chain(0x71..=0x7F)
+            .chain(0x80..=0x8F)
+            .chain(0xE0..=0xEF);
+        for reg in reads {
+            h.io_read(0xC000 + reg);
+        }
+        let writes = (0x00..=0x10u16)
+            .chain([
+                0x21, 0x22, 0x23, 0x26, 0x27, 0x29, 0x2B, 0x2D, 0x30, 0x31, 0x32, 0x33,
+            ])
+            .chain([0x34, 0x35, 0x36, 0x41, 0x47, 0x68, 0x70])
+            .chain(0x38..=0x3F)
+            .chain(0x50..=0x5F)
+            .chain(0x80..=0x8F)
+            .chain(0xE0..=0xEF);
+        for reg in writes {
+            h.io_write(0xC000 + reg, 0);
+        }
+        assert!(h.unknown_io.is_empty(), "{:?}", h.unknown_io);
+    }
+
+    #[test]
+    fn status_registers_show_their_switch_in_bit_7_over_the_keyboard_data() {
+        type Set = fn(&mut Hw, bool);
+        let switches: [(u16, Set); 14] = [
+            (0x11, |h, v| h.sw.lc_bank2 = v),
+            (0x12, |h, v| h.sw.lc_read_ram = v),
+            (0x13, |h, v| h.sw.ramrd = v),
+            (0x14, |h, v| h.sw.ramwrt = v),
+            (0x15, |h, v| h.sw.intcxrom = v),
+            (0x16, |h, v| h.sw.altzp = v),
+            (0x17, |h, v| h.sw.slotc3rom = v),
+            (0x18, |h, v| h.sw.store80 = v),
+            (0x1A, |h, v| h.sw.text = v),
+            (0x1B, |h, v| h.sw.mixed = v),
+            (0x1C, |h, v| h.sw.page2 = v),
+            (0x1D, |h, v| h.sw.hires = v),
+            (0x1E, |h, v| h.sw.altchar = v),
+            (0x1F, |h, v| h.sw.col80 = v),
+        ];
+        let mut h = hw();
+        h.adb.key_down(b'A'); // the key's strobe (bit 7) must not leak into the status bit
+        for (reg, set) in switches {
+            for on in [false, true] {
+                set(&mut h, on);
+                let want = 0x41 | if on { 0x80 } else { 0 };
+                assert_eq!(h.io_read(0xC000 + reg), want, "reg {reg:02X} on={on}");
+                set(&mut h, false);
+            }
+        }
+        h.time = clock::TICKS_PER_LINE * 50;
+        assert_eq!(h.io_read(0xC019), 0xC1);
+        h.time = clock::TICKS_PER_LINE * 230;
+        assert_eq!(h.io_read(0xC019), 0x41);
+    }
+
+    #[test]
+    fn the_serial_and_sound_chips_see_the_register_they_were_touched_at() {
+        let mut h = hw();
+        // SCC: WR12 of channel A ($C039) and of channel B ($C038) are separate.
+        for (reg, value) in [(0xC039u16, 0x5Au8), (0xC038, 0x33)] {
+            h.io_write(reg, 12);
+            h.io_write(reg, value);
+        }
+        for (reg, value) in [(0xC039u16, 0x5Au8), (0xC038, 0x33)] {
+            h.io_write(reg, 12);
+            assert_eq!(h.io_read(reg), value, "{reg:04X}");
+        }
+        // Sound: the address pointer's two bytes, the control register, and RAM through the data port.
+        h.io_write(0xC03E, 0x12);
+        h.io_write(0xC03F, 0x34);
+        assert_eq!(h.io_read(0xC03E), 0x12);
+        assert_eq!(h.io_read(0xC03F), 0x34);
+        h.io_write(0xC03C, 0x40 | 0x20);
+        assert_eq!(h.io_read(0xC03C), 0x60);
+        h.io_write(0xC03D, 0xAB);
+        h.io_write(0xC03D, 0xCD);
+        h.io_write(0xC03E, 0x12);
+        h.io_write(0xC03F, 0x34);
+        let _ = h.io_read(0xC03D); // loads the latch
+        assert_eq!(h.io_read(0xC03D), 0xAB);
+        assert_eq!(h.io_read(0xC03D), 0xCD);
+    }
+
+    #[test]
+    fn game_port_timers_are_read_per_axis() {
+        let mut h = hw();
+        h.gameport.connected = true;
+        h.gameport.axes = [0, 255, 0, 255];
+        h.io_read(0xC070);
+        h.time += 1_000_000 / 1000 * 14; // about 1 ms
+        for (reg, busy) in [
+            (0xC064u16, false),
+            (0xC065, true),
+            (0xC066, false),
+            (0xC067, true),
+        ] {
+            assert_eq!(h.io_read(reg) >> 7 == 1, busy, "{reg:04X}");
+        }
+        // The buttons are three separate registers.
+        h.gameport.buttons = [true, false, false, false];
+        assert_eq!(
+            [0xC061, 0xC062, 0xC063].map(|r| h.io_read(r) >> 7),
+            [1, 0, 0]
+        );
+        h.gameport.buttons = [false, false, true, false];
+        assert_eq!(
+            [0xC061, 0xC062, 0xC063].map(|r| h.io_read(r) >> 7),
+            [0, 0, 1]
+        );
+    }
+
+    #[test]
+    fn the_iwm_and_the_vector_stubs_are_reached_by_their_own_address() {
+        let mut h = hw();
+        for reg in 0x71..=0x7Fu16 {
+            let want = h.rom[h.rom.len() - 0x10000 + 0xC000 + usize::from(reg)];
+            assert_eq!(h.io_read(0xC000 + reg), want, "{reg:02X}");
+        }
+        // Motor on then off through two addresses 16 apart in the page, with a high-nibble difference.
+        h.io_read(0xC0E9);
+        h.io_read(0xC0ED);
+        assert_ne!(h.io_read(0xC0EE) & 0x20, 0, "motor on");
+        h.io_read(0xC0E8);
+        h.io_read(0xC0ED);
+        assert_eq!(h.io_read(0xC0EE) & 0x20, 0, "motor off");
+        h.io_write(0xC0E9, 0);
+        h.io_read(0xC0ED);
+        assert_ne!(
+            h.io_read(0xC0EE) & 0x20,
+            0,
+            "a write reaches the same switch"
+        );
+    }
+
+    #[test]
+    fn the_interrupt_flag_and_beam_counters_report_the_beam_exactly() {
+        let mut h = hw();
+        h.irq.flags = 0x5A;
+        assert_eq!(h.io_read(0xC046), 0x5A);
+        // Vertical count bits 8:1 and bit 0 (in bit 7 of the horizontal counter).
+        for line in [10u64, 11, 100, 101, 200] {
+            h.time = clock::TICKS_PER_LINE * line;
+            let count = super::super::interrupts::vertical_count(line);
+            assert_eq!(u16::from(h.io_read(0xC02E)), count >> 1, "line {line}");
+            assert_eq!(h.io_read(0xC02F) >> 7, (count & 1) as u8, "line {line}");
+        }
+        // Cycle 1 of a line reads $40, and the count rises by one a cycle.
+        h.time = clock::TICKS_PER_LINE * 100 + clock::TICKS_PER_LINE / 2;
+        let (_, x) = clock::beam(h.time);
+        let cycle = clock::slow_cycle_index(x);
+        assert_eq!(h.io_read(0xC02F) & 0x7F, 0x3F + cycle as u8);
+    }
+
+    #[test]
+    fn writing_zero_to_the_border_register_ends_a_clock_transaction_without_clocking_a_byte() {
+        let mut h = hw();
+        // A BRAM write command and its address byte, then a deselect with $99 left in the data register.
+        clock_byte(&mut h, 0x38, false);
+        clock_byte(&mut h, 0x15 << 2, false);
+        h.io_write(0xC033, 0x99);
+        h.io_write(0xC034, 0x00);
+        // A new command is taken as a command, not as the data of the old one.
+        clock_byte(&mut h, 0x38, false);
+        clock_byte(&mut h, 0x1A << 2, false);
+        clock_byte(&mut h, 0x11, false);
+        h.io_write(0xC034, 0x00);
+        assert_eq!(h.rtc.bram[0x15], 0, "the aborted write stored nothing");
+        assert_eq!(h.rtc.bram[0x1A], 0x11);
+    }
 }
