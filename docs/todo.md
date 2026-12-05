@@ -4,15 +4,13 @@ Things we have agreed to do and not done yet. Newest first within each group. De
 unverified facts in `verify.md`, test results in `compat.md` and the README table.
 
 ## Sound
-- **A stereo sound card.** The IIgs's own Ensoniq chip is mono, so a stereo output needs an expansion card in a slot.
-  Investigate the common options and pick one: the Mockingboard (two AY-3-8910 chips and two 6522s, the most common
-  Apple II sound card, with software support), Phasor (Mockingboard-compatible with a stereo mode) and any card that
-  IIgs software actually uses. Questions to settle first: which IIgs titles use a card, whether the emulator's slot
-  model can take one (slots 1-7 are internal or empty today), and how to mix it with the Ensoniq output. *(verify
-  which cards the common software supports)*
-- **Compare The Gate's audio against its recording.** We have the recording as a stereo MP3 with clean sound. Render
-  our audio for the same stretch, then compare pitch, tempo and timbre as was done for Modulae (pitch-class profile and
-  beat period), and check the left and right channels against our mono mix. Needs the Gate disk image.
+- **Stereo: done** (D31, a hardware option, default on). Still open: confirm which side is left (verify.md), and
+  a four-channel (4soniq) option if any software needs it. Real slot cards (Mockingboard, Phasor) are a different
+  thing and are not modelled.
+- **The Gate's audio: compared, closed.** Pitch matches the MP3 and the stereo image matches (it uses channels 0 and 1).
+  Tempo is 5-10% fast against the recordings we have (a video, a 2009 MP3) but the video's pitch is low by the same
+  amount, so it looks like a slow capture; our DOC rate follows the datasheet and matched other real-hardware
+  recordings. Left alone for lack of a third reference.
 
 ## Video
 - **Raster border: done** (D27). The frame is 720 x 480 (picture plus a 40-pixel border) and the border colour is

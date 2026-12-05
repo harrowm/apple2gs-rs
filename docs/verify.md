@@ -74,3 +74,7 @@ first byte as X, which is what `adb.rs` follows.
 
 - Montezuma GS image: booting it alone fails because the Tool Locator asks for tool `$12` (QuickDraw II Aux) at version 3.0
   and the ROM does not offer it; whether a real ROM 03 does is unchecked.
+
+- Stereo: even channel address plays left and odd right. The Hardware Reference does not say which side the demultiplexer
+  puts channel 0 on, and The Gate's left and right levels are balanced in its recording, so that does not tell us either.
+  Folding channels 2-7 onto 0 and 1 is how two-channel cards are described, not checked against software that uses them.

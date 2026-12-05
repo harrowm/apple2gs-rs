@@ -36,6 +36,9 @@ pub struct Settings {
     pub mouse_speed: f32,
     /// Show hi-res and double hi-res as a composite (NTSC) monitor does.
     pub ntsc: bool,
+    /// A stereo card on the sound connector (J25): oscillators on even channels play left and odd
+    /// ones right. Off: the built-in mono jack, everything summed.
+    pub stereo: bool,
     /// Type capital letters (the host's Caps Lock state cannot be read).
     pub caps_lock: bool,
 }
@@ -51,6 +54,7 @@ impl Default for Settings {
             integer_scaling: true,
             mouse_speed: 1.0,
             ntsc: true,
+            stereo: true,
             caps_lock: true,
         }
     }
@@ -175,6 +179,15 @@ mod tests {
         );
     }
 
+    #[test]
+    fn stereo_is_on_unless_the_file_says_otherwise() {
+        assert!(Settings::default().stereo);
+        let older: Settings = serde_json::from_str(r#"{"ram_kb": 2048}"#).unwrap();
+        assert!(older.stereo, "a file from before the option existed");
+        let off: Settings = serde_json::from_str(r#"{"stereo": false}"#).unwrap();
+        assert!(!off.stereo);
+    }
+
     fn scratch(name: &str) -> PathBuf {
         std::env::temp_dir().join(format!("a2gs_settings_{name}_{}", std::process::id()))
     }
@@ -188,6 +201,7 @@ mod tests {
             speed: 2.0,
             muted: true,
             ntsc: false,
+            stereo: false,
             caps_lock: false,
             ..Settings::default()
         };

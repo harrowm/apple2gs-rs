@@ -22,6 +22,8 @@ pub struct Sound {
     /// One-pole high-pass state (previous input and output): removes the speaker's DC level.
     hp_x: f32,
     hp_y: f32,
+    /// The same filter for the left and right outputs of a stereo card.
+    hp_stereo: [(f32, f32); 2],
 }
 
 impl Default for Sound {
@@ -36,6 +38,7 @@ impl Default for Sound {
             speaker_high: false,
             hp_x: 0.0,
             hp_y: 0.0,
+            hp_stereo: [(0.0, 0.0); 2],
         }
     }
 }
@@ -65,6 +68,21 @@ impl Sound {
             *s = y;
         }
         samples
+    }
+
+    /// Take the audio produced so far as a stereo card on the J25 connector gives it: `(left,
+    /// right)` pairs at 48 kHz, each with its DC removed like the mono output.
+    pub fn take_stereo(&mut self) -> Vec<(f32, f32)> {
+        let mut pairs = self.doc.take_stereo();
+        for (l, r) in &mut pairs {
+            for (v, state) in [(&mut *l, 0), (&mut *r, 1)] {
+                let (x, y) = self.hp_stereo[state];
+                let out = *v - x + 0.9995 * y;
+                self.hp_stereo[state] = (*v, out);
+                *v = out;
+            }
+        }
+        pairs
     }
 
     /// A touch of `$C030`.

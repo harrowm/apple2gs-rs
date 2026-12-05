@@ -26,6 +26,7 @@ pub const SLOT_TICKS: u64 = 16;
 const CTL_HALT: u8 = 0x01;
 const CTL_MODE_SHIFT: u8 = 1;
 const CTL_IE: u8 = 0x08;
+const CTL_CHANNEL_SHIFT: u8 = 4;
 
 /// Oscillator modes (control bits 2:1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -124,13 +125,20 @@ pub struct Doc {
     /// Emulated time of the next output sample, and the gap between output samples.
     next_out: u64,
     out_period: u64,
-    /// Output samples (mono, -1.0..1.0) waiting to be taken.
+    /// Output samples (the mono mix, -1.0..1.0) waiting to be taken.
     samples: Vec<f32>,
+    /// The same period as two outputs, as a stereo card on the J25 connector would give them:
+    /// oscillators with an even channel address on the left, odd on the right, and the speaker on
+    /// both. Always the same length as `samples`.
+    left: Vec<f32>,
+    right: Vec<f32>,
     /// Box-filter state: the mix is constant between events, so the output sample is its average
     /// over the last output period (`area` / period), which removes most of the aliasing a plain
     /// sample-and-hold would give. `seg_start` is when `area` was last brought up to date.
     seg_start: u64,
     area: f64,
+    area_left: f64,
+    area_right: f64,
     /// Master volume 0-15, from the sound GLU.
     pub master: u8,
     /// The speaker's contribution to the mix (set by the sound GLU).
@@ -158,8 +166,12 @@ impl Doc {
             next_out: 0,
             out_period: (14_318_182.0 / f64::from(output_hz)).round() as u64,
             samples: Vec::new(),
+            left: Vec::new(),
+            right: Vec::new(),
             seg_start: 0,
             area: 0.0,
+            area_left: 0.0,
+            area_right: 0.0,
             master: 15,
             speaker: 0.0,
         }
@@ -265,8 +277,16 @@ impl Doc {
                 self.settle(self.next_out);
                 self.samples
                     .push((self.area / self.out_period as f64) as f32);
+                self.left
+                    .push((self.area_left / self.out_period as f64) as f32);
+                self.right
+                    .push((self.area_right / self.out_period as f64) as f32);
                 self.area = 0.0;
+                self.area_left = 0.0;
+                self.area_right = 0.0;
                 if self.samples.len() > MAX_QUEUED {
+                    self.left.drain(..MAX_QUEUED / 2);
+                    self.right.drain(..MAX_QUEUED / 2);
                     // Nobody is listening: keep only the most recent second.
                     self.samples.drain(..MAX_QUEUED / 2);
                 }
@@ -285,7 +305,11 @@ impl Doc {
     /// the mix (a scan, the speaker, the master volume).
     pub fn settle(&mut self, t: u64) {
         if t > self.seg_start {
-            self.area += f64::from(self.mix()) * (t - self.seg_start) as f64;
+            let span = (t - self.seg_start) as f64;
+            self.area += f64::from(self.mix()) * span;
+            let (left, right) = self.mix_stereo();
+            self.area_left += f64::from(left) * span;
+            self.area_right += f64::from(right) * span;
             self.seg_start = t;
         }
     }
@@ -297,9 +321,40 @@ impl Doc {
         (v + self.speaker).clamp(-1.0, 1.0)
     }
 
-    /// Take the output samples produced so far.
+    /// The two outputs of a stereo card: oscillators whose channel address is even go left and odd
+    /// go right (the card splits on the lowest channel bit and folds the higher ones in), and the
+    /// speaker is on both. *(verify which side is which)*
+    fn mix_stereo(&self) -> (f32, f32) {
+        let (mut left, mut right) = (0, 0);
+        for o in self.osc.iter().take(self.active()) {
+            if o.control >> CTL_CHANNEL_SHIFT & 1 == 0 {
+                left += o.out;
+            } else {
+                right += o.out;
+            }
+        }
+        let scale =
+            |sum: i32| sum as f32 / (128.0 * 255.0 * MIX_DIVISOR) * f32::from(self.master) / 15.0;
+        (
+            (scale(left) + self.speaker).clamp(-1.0, 1.0),
+            (scale(right) + self.speaker).clamp(-1.0, 1.0),
+        )
+    }
+
+    /// Take the output samples produced so far: the mono mix, which is what the built-in jack
+    /// carries (every oscillator and the speaker summed).
     pub fn take_samples(&mut self) -> Vec<f32> {
+        self.left.clear();
+        self.right.clear();
         std::mem::take(&mut self.samples)
+    }
+
+    /// Take the output samples produced so far as `(left, right)` pairs, for a stereo card.
+    pub fn take_stereo(&mut self) -> Vec<(f32, f32)> {
+        self.samples.clear();
+        let left = std::mem::take(&mut self.left);
+        let right = std::mem::take(&mut self.right);
+        left.into_iter().zip(right).collect()
     }
 
     /// One scan: update every active oscillator once.
@@ -738,11 +793,14 @@ mod tests {
         ] {
             let mut d = Doc {
                 samples: vec![0.0; before],
+                left: vec![0.0; before],
+                right: vec![0.0; before],
                 next_scan: u64::MAX, // only the output sample is due
                 ..Doc::default()
             };
             d.advance(d.next_out, &ram);
             assert_eq!(d.samples.len(), after, "from {before}");
+            assert_eq!((d.left.len(), d.right.len()), (after, after));
         }
     }
 
@@ -827,5 +885,111 @@ mod tests {
             assert!(!d.osc[partner].halted(), "{n} starts {partner}");
             assert!(d.osc[n].halted());
         }
+    }
+
+    #[test]
+    fn writing_a_control_byte_resets_the_accumulator_only_when_it_halts_with_the_mode_bit_set() {
+        let acc_after = |value: u8| {
+            let mut d = Doc::default();
+            d.osc[4].acc = 0x1234;
+            d.write(0xA4, value);
+            assert_eq!(d.osc[4].control, value, "the byte is stored");
+            d.osc[4].acc
+        };
+        assert_eq!(
+            acc_after(CTL_HALT | 0b010),
+            0,
+            "halt with the low mode bit: reset"
+        );
+        assert_eq!(
+            acc_after(CTL_HALT | 0b110),
+            0,
+            "halt with both mode bits: reset"
+        );
+        assert_eq!(acc_after(CTL_HALT), 0x1234, "halt, free-run mode: kept");
+        assert_eq!(
+            acc_after(CTL_HALT | 0b100),
+            0x1234,
+            "halt with only the high mode bit: kept"
+        );
+        assert_eq!(acc_after(0b010), 0x1234, "mode bit but not halted: kept");
+        assert_eq!(acc_after(0), 0x1234, "neither: kept");
+        assert_eq!(acc_after(0b100), 0x1234, "the high mode bit alone: kept");
+    }
+
+    /// A DOC with oscillators 0 and 1 both playing a constant tone, on the given channel addresses
+    /// (control register bits 7-4), and the RAM they read.
+    fn two_tones(channel_0: u8, channel_1: u8) -> (Doc, Vec<u8>) {
+        let mut ram = vec![0u8; 65536];
+        ram[..256].fill(0xC0);
+        ram[256..512].fill(0xA0);
+        let mut doc = Doc::default();
+        doc.write(0xE1, 2); // two oscillators scanned
+        for (n, (channel, page)) in [(channel_0, 0u8), (channel_1, 1u8)].into_iter().enumerate() {
+            let n = n as u8;
+            doc.write(0x20 + n, 0x01);
+            doc.write(0x40 + n, 0xFF);
+            doc.write(0x80 + n, page);
+            doc.write(0xC0 + n, 0x00);
+            doc.write(0xA0 + n, channel << 4); // free-run, running
+        }
+        (doc, ram)
+    }
+
+    #[test]
+    fn a_stereo_card_sends_even_channels_left_and_odd_channels_right() {
+        // Oscillator 0 on channel 0 (left), oscillator 1 on channel 1 (right), different loudness.
+        let (mut doc, ram) = two_tones(0, 1);
+        doc.advance(1_000_000, &ram);
+        let stereo = doc.take_stereo();
+        let &(l, r) = stereo.last().unwrap();
+        assert!(l > 0.1 && r > 0.1, "both sides sound: {l} {r}");
+        assert!(l > r * 1.5, "the left tone is the louder one: {l} {r}");
+        // Moving the louder oscillator to channel 1 swaps the sides.
+        let (mut doc, ram) = two_tones(1, 0);
+        doc.advance(1_000_000, &ram);
+        let &(l2, r2) = doc.take_stereo().last().unwrap();
+        assert!((l2 - r).abs() < 1e-6 && (r2 - l).abs() < 1e-6, "{l2} {r2}");
+    }
+
+    #[test]
+    fn only_the_lowest_channel_bit_picks_the_side_on_a_two_channel_card() {
+        // Channels 2 and 3 fold onto 0 and 1.
+        let (mut doc, ram) = two_tones(2, 3);
+        doc.advance(1_000_000, &ram);
+        let &(l, r) = doc.take_stereo().last().unwrap();
+        let (mut ref_doc, ram) = two_tones(0, 1);
+        ref_doc.advance(1_000_000, &ram);
+        let &(l0, r0) = ref_doc.take_stereo().last().unwrap();
+        assert_eq!((l, r), (l0, r0));
+    }
+
+    #[test]
+    fn the_mono_mix_is_the_sum_of_both_sides_and_the_speaker_is_on_both() {
+        let (mut doc, ram) = two_tones(0, 1);
+        doc.advance(1_000_000, &ram);
+        let mono = *doc.samples.last().unwrap();
+        let (l, r) = (*doc.left.last().unwrap(), *doc.right.last().unwrap());
+        assert!((mono - (l + r)).abs() < 1e-5, "{mono} vs {l} + {r}");
+        // The speaker adds the same amount to each side.
+        let (mut quiet, ram) = two_tones(0, 1);
+        quiet.speaker = 0.25;
+        quiet.advance(1_000_000, &ram);
+        let (ql, qr) = (*quiet.left.last().unwrap(), *quiet.right.last().unwrap());
+        assert!(
+            (ql - l - 0.25).abs() < 1e-5 && (qr - r - 0.25).abs() < 1e-5,
+            "{ql} {qr}"
+        );
+    }
+
+    #[test]
+    fn taking_audio_one_way_discards_the_other_form() {
+        let (mut doc, ram) = two_tones(0, 1);
+        doc.advance(100_000, &ram);
+        assert!(!doc.take_samples().is_empty());
+        assert!(doc.take_stereo().is_empty());
+        doc.advance(200_000, &ram);
+        assert!(!doc.take_stereo().is_empty());
+        assert!(doc.take_samples().is_empty());
     }
 }

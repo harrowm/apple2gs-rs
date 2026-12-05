@@ -254,3 +254,14 @@ audio device, key mapping) that needs a display and a sound card to run, so the 
 `scripts/check_coverage.sh` ignores it (`--ignore-filename-regex 'src/bin/'`). Everything that models hardware, plus the
 settings file, is measured without a ROM, as CI does: 98.4% of lines, with a floor per module in `coverage-floors.txt`.
 Counting the shell too would read about 85%.
+
+D31: Stereo sound is a hardware option, on by default (Hardware > "Stereo sound card (J25)", saved in the settings as
+`stereo`). The DOC gives every oscillator a channel address in control bits 7-4 and the machine wires the low three to
+the 7-pin J25 connector for an optional external demultiplexer (Hardware Reference, Table 5-5 and Figure 5-10); the
+built-in jack sums everything to mono. So `doc5503.rs` keeps two extra mixes beside the mono one, left (even channel
+address) and right (odd), with the speaker on both, and `Gs::take_audio_stereo` returns them. A stereo card
+(2soniq, DarkSound, SuperSonic and so on) splits on the lowest channel bit, so channels 2-7 fold onto 0 and 1; the
+four-channel 4soniq is not modelled. The window always opens a two-channel device and sends the mono mix to both sides
+when the option is off. Each side keeps the per-oscillator loudness of the mono mix (a voice that is hard left is as
+loud as it was in mono), and the mono mix is exactly left plus right. The Gate uses channels 0 and 1: stereo images
+measured against its MP3 (left/right balance, left-right correlation 0.53 against 0.49).

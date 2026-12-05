@@ -403,6 +403,13 @@ impl Gs {
         self.hw.sound.take_samples()
     }
 
+    /// Take the audio produced so far as a stereo card on the J25 connector would play it:
+    /// `(left, right)` at 48 kHz, -1.0 to 1.0. Taking audio either way discards the other form.
+    pub fn take_audio_stereo(&mut self) -> Vec<(f32, f32)> {
+        self.hw.sound.advance(self.hw.time);
+        self.hw.sound.take_stereo()
+    }
+
     /// Unknown or unimplemented I/O touched so far: address -> (reads, writes). Handy during bring-up.
     pub fn unknown_io(&self) -> &BTreeMap<u16, (u64, u64)> {
         &self.hw.unknown_io
@@ -663,6 +670,22 @@ mod tests {
         let e = gs.insert_disk35(&p).unwrap_err();
         assert!(e.contains("4096"));
         let _ = std::fs::remove_file(p);
+    }
+
+    #[test]
+    fn stereo_audio_comes_out_at_the_same_rate_as_mono() {
+        let mut gs = gs_running(&[0xEA]);
+        gs.run_ticks(clock::MASTER_HZ as u64 / 10);
+        let stereo = gs.take_audio_stereo();
+        gs.run_ticks(clock::MASTER_HZ as u64 / 10);
+        let mono = gs.take_audio();
+        assert!(stereo.len() > 1000, "{}", stereo.len());
+        assert!(
+            stereo.len().abs_diff(mono.len()) <= 2,
+            "{} {}",
+            stereo.len(),
+            mono.len()
+        );
     }
 
     #[test]

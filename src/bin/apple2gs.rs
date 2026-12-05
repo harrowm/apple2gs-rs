@@ -34,6 +34,8 @@ struct App {
     show_hw: bool,
     status: String,
     muted: bool,
+    /// Play through a stereo card on the J25 connector instead of the built-in mono jack.
+    stereo: bool,
     volume: f32,
     integer_scaling: bool,
     /// Letters typed are made upper case, and the modifier register shows Caps Lock.
@@ -102,6 +104,7 @@ impl App {
             caps_lock: self.caps_lock,
             mouse_speed: self.mouse_speed,
             ntsc: self.gs.hw.ntsc,
+            stereo: self.stereo,
         }
     }
 
@@ -411,6 +414,11 @@ impl App {
                         self.paused = false;
                         ui.close();
                     }
+                    ui.checkbox(&mut self.stereo, "Stereo sound card (J25)")
+                        .on_hover_text(
+                            "A stereo card on the sound connector: oscillators on even channels play \
+                             left, odd ones right. Off: the built-in mono jack, everything summed.",
+                        );
                     ui.checkbox(&mut self.gs.hw.ntsc, "NTSC colour (composite artifacts)")
                         .on_hover_text(
                             "Draw hi-res and double hi-res as a composite colour monitor does: \
@@ -623,7 +631,7 @@ fn flags(p: u8) -> String {
 fn open_audio(queue: Arc<Mutex<Vec<f32>>>) -> Option<cpal::Stream> {
     let device = cpal::default_host().default_output_device()?;
     let config = cpal::StreamConfig {
-        channels: 1,
+        channels: 2,
         sample_rate: 48_000,
         buffer_size: cpal::BufferSize::Default,
     };
@@ -690,9 +698,10 @@ impl eframe::App for App {
         // Let the audio device set the pace at 1x: keep about 50-200 ms queued so that frame-time
         // jitter never starves it (an underrun is a click).
         if self._stream.is_some() && self.speed == 1.0 && !self.max_speed && !self.paused {
+            // The queue holds left and right values alternately: two per sample.
             const LOW: usize = 2400;
             const HIGH: usize = 9600;
-            let queued = self.audio.lock().unwrap().len();
+            let queued = self.audio.lock().unwrap().len() / 2;
             if queued < LOW {
                 ticks += ((LOW - queued) as f64 / 48_000.0 * clock::MASTER_HZ) as u64;
             } else if queued > HIGH {
@@ -846,12 +855,17 @@ impl eframe::App for App {
             self.save_settings_if_changed();
         }
         let gain = if self.muted { 0.0 } else { self.volume };
-        let samples = self.gs.take_audio();
+        // Always two channels to the device: the built-in jack is mono, so both sides get the same.
+        let pairs: Vec<(f32, f32)> = if self.stereo {
+            self.gs.take_audio_stereo()
+        } else {
+            self.gs.take_audio().into_iter().map(|s| (s, s)).collect()
+        };
         if self.speed <= 1.0 && !self.max_speed && !self.paused {
             self.audio
                 .lock()
                 .unwrap()
-                .extend(samples.iter().map(|s| s * gain));
+                .extend(pairs.iter().flat_map(|&(l, r)| [l * gain, r * gain]));
         }
 
         let frame = self.gs.hw.render_frame(self.frames / 30 % 2 == 0);
@@ -1054,6 +1068,7 @@ fn main() -> eframe::Result<()> {
         show_hw: false,
         status: settings_problem.unwrap_or_default(),
         muted: settings.muted,
+        stereo: settings.stereo,
         volume: settings.volume,
         integer_scaling: settings.integer_scaling,
         caps_lock: settings.caps_lock,
