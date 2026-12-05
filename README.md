@@ -124,7 +124,7 @@ Checked by running them in the emulator (the demos against videos of a real mach
 | 5.25" disk | Reading and writing (DOS 3.3, ProDOS) | Tested | Works; writes go to the image file |
 | CPU Speed (`Gsinf32b.2mg`) | Clock speed, and the effect of the speed settings | Tested | Runs; the disk motor slows the CPU to 1 MHz |
 | FTA demos: Modulae, Nucleus | Sound and graphics, compared with YouTube videos of a real IIgs | Tested | Run; Nucleus needs 2 MB |
-| FTA X-Mas Demo | Sound and graphics | TBC | |
+| FTA X-Mas Demo | Screens in order against a video of a real IIgs; the menu with snow and the carol | Partly | Runs; the periodic blank-screen flicker is fixed. Intro tearing and the music are still TBC |
 | The Gate (Seven Hills Software) | Synchronised audio and Super Hi-Res | TBC | |
 | SynthLAB, NoiseTracker, SoundSmith | Multi-voice playback on the Ensoniq chip: oscillators, interrupts, sound RAM | TBC | |
 | Prince of Persia | Apple II compatibility, changing the CPU speed, the falling-potion colour effect | Tested | Works |

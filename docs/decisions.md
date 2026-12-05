@@ -174,6 +174,14 @@ position (display starts at slow cycle 25 of 65). The finished frame is kept for
 per instruction. Not modelled: the border, DMA/refresh stalls moving the beam, and reads of video RAM by the VGC
 seeing shadow-register latency.
 
+*Update (X-Mas demo):* the Apple II modes are drawn by the same beam into the same 640 x 200 canvas, row by row, with
+the border colour (as it is when the row is drawn) round the 560-pixel picture. A program that switches Super Hi-Res
+off part-way down the frame, as the FTA X-Mas demo does every frame near row 190 (it waits for `$C02E` = `$DF`, writes
+`$41` to `$C029`, and restores `$C1` about a millisecond later), now gets Super Hi-Res above the switch and the
+Apple II or border below it, as the real beam draws it. Before, an Apple II frame was kept apart and replaced the
+whole Super Hi-Res picture, so any host frame that landed in the window showed a black screen with a coloured
+border: a flicker every few seconds.
+
 ## D24. Fast-RAM refresh is a one-cycle stall every 50 ticks
 The Hardware Reference puts refresh at about 8% for programs in RAM, one cycle about every 3.5 us, hidden when the
 CPU runs ROM or the slow clock. `Hw::charge_access` adds one fast cycle (5 ticks) whenever a fast-RAM cycle starts

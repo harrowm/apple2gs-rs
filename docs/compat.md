@@ -66,6 +66,21 @@ booting it by itself stops with "Could not handle error $0044"; boot from a Syst
 volume instead (`apple2gs ROM3.bin harddisk.po MontezumaGS-V5-Bootable-800K.po`, then open `System.Disk`, `SYSTEM`, and
 double-click `Start`). Why booting it alone fails is not understood *(verify)*: the ROM reports no tool set `$12`.
 
+## X-Mas demo (FTA, 800K floppy image)
+`apple2gs ROM3.bin --floppy XMASDEMO.2MG` with 2 MB of RAM. It decrunches its data first (the red bar says
+DECRUNCHING); click the mouse only after it says CLICK MOUSE, which takes about 35 s here. A click earlier is ignored.
+After the click it decrunches again, then shows the menu (Bullwinkle: The Sequel, The Split Demo, ... with snow over
+the X-MAS logo) and plays the carol.
+- **Compared with a recording of the real machine** (an MP4 kept in `disks/`, not committed): the screens match in order
+  and content: the title and scroller, DECRUNCHING, CLICK MOUSE, DECRUNCHING, then the menu. The recording has a few
+  glitchy green and white strips at the bottom of the menu, which is what the demo's switch from Super Hi-Res to the
+  Apple II modes near row 190 looks like on a real monitor.
+- **The flicker to a grey or black screen with a coloured border (found in the window, not in the recording):** the
+  renderer threw away the Super Hi-Res frame as soon as the demo switched it off, so any host frame drawn in the short
+  window showed a blank Apple II screen. Fixed by drawing both kinds of mode into one canvas as the beam passes (D23). A
+  scan of every frame of a 200 s headless run found no such frame afterwards. *(verify in the window)*
+- Not yet compared: the tearing to the right of the zooming X-MAS word in the intro, and the music against the recording.
+
 ## Modulae (FTA demo, 800K floppy image)
 Status: **loads and shows its first picture** with the real 3.5" drive emulated (`--floppy disks/MODULAE.2MG`,
 or Disk → Insert 3.5" floppy then Reset). Running on past the first picture (animated letters); DOC music and exact timing still to check.

@@ -76,11 +76,7 @@ pub struct ShrRaster {
     building: Vec<u32>,
     shown: Vec<u32>,
     shown_valid: bool,
-    /// The Apple II modes, 560 pixels by 192 lines: the picture being drawn, the last complete one,
-    /// and the next absolute scan line to draw.
-    apple_building: Vec<u32>,
-    apple_shown: Vec<u32>,
-    apple_valid: bool,
+    /// The next absolute scan line to draw when the display is not Super Hi-Res.
     apple_next: u64,
 }
 
@@ -93,9 +89,6 @@ impl ShrRaster {
             building: vec![0; WIDTH * 200],
             shown: vec![0; WIDTH * 200],
             shown_valid: false,
-            apple_building: vec![0; 560 * 192],
-            apple_shown: vec![0; 560 * 192],
-            apple_valid: false,
             apple_next: line,
         }
     }
@@ -127,8 +120,6 @@ impl Hw {
             self.raster = Some(r);
             return;
         }
-        r.apple_valid = false;
-        r.apple_next = r.line;
         // If the screen was off a long time, skip whole frames of lines.
         if target > r.line + 2 * LINES_PER_FRAME {
             r.line = target - LINES_PER_FRAME;
@@ -170,13 +161,14 @@ impl Hw {
             r.x = 0;
             r.fill_last = 0;
         }
+        // If Super Hi-Res goes off now, the Apple II picture starts from the line the beam is on.
+        r.apple_next = r.line;
         self.raster = Some(r);
     }
 
     /// Draw the Apple II display lines the beam has reached by `now`, each from the switches and
-    /// memory as they are when the line begins. (Not drawing Super Hi-Res: forget that picture.)
+    /// memory as they are when the line begins.
     fn raster_apple(&self, r: &mut ShrRaster, now: u64, target: u64) {
-        r.shown_valid = false;
         r.x = 0;
         // If the screen was off a long time, skip whole frames of lines.
         if target > r.apple_next + 2 * LINES_PER_FRAME {
@@ -192,21 +184,28 @@ impl Hw {
         let mode = self.video_mode();
         while ready.is_some_and(|last| r.apple_next <= last) {
             let row = (r.apple_next % LINES_PER_FRAME).wrapping_sub(DISPLAY_START);
-            // The Apple II picture is 192 lines, centred in the 200-line display.
-            if (4..196).contains(&row) {
-                let line = (row - 4) as usize;
-                let line_mode = if self.sw.mixed && line >= 160 && mode != Mode::Text {
-                    Mode::Text
-                } else {
-                    mode
-                };
-                let mut px = [0u32; 560];
-                self.render_apple_line(line_mode, line, flash, &mut px);
-                r.apple_building[line * 560..(line + 1) * 560].copy_from_slice(&px);
-                if line == 191 {
-                    std::mem::swap(&mut r.apple_building, &mut r.apple_shown);
-                    r.apple_building.copy_from_slice(&r.apple_shown);
-                    r.apple_valid = true;
+            if row < 200 {
+                let row = row as usize;
+                // The Apple II picture is 192 lines, centred in the 200-line display, with the border
+                // colour (as it is when the line is drawn) round it. Every row goes into the same canvas
+                // as Super Hi-Res, so a program can switch between them part-way down the frame.
+                let out = &mut r.building[row * WIDTH..(row + 1) * WIDTH];
+                out.fill(APPLE_COLORS[(self.border & 0xF) as usize]);
+                if (4..196).contains(&row) {
+                    let line = row - 4;
+                    let line_mode = if self.sw.mixed && line >= 160 && mode != Mode::Text {
+                        Mode::Text
+                    } else {
+                        mode
+                    };
+                    let mut px = [0u32; 560];
+                    self.render_apple_line(line_mode, line, flash, &mut px);
+                    out[APPLE_X..APPLE_X + 560].copy_from_slice(&px);
+                }
+                if row == 199 {
+                    std::mem::swap(&mut r.building, &mut r.shown);
+                    r.building.copy_from_slice(&r.shown);
+                    r.shown_valid = true;
                 }
             }
             r.apple_next += 1;
@@ -271,7 +270,8 @@ impl Hw {
         let border = APPLE_COLORS[(self.border & 0xF) as usize];
         let mut pixels = vec![border; WIDTH * HEIGHT];
         match self.video_mode() {
-            Mode::SuperHiRes if self.raster.as_ref().is_some_and(|r| r.shown_valid) => {
+            // The last complete frame the beam drew, whatever mix of modes it was in.
+            _ if self.raster.as_ref().is_some_and(|r| r.shown_valid) => {
                 let r = self.raster.as_ref().unwrap();
                 // The raster canvas is 200 lines; double them to the 400-line frame.
                 for line in (0..200).rev() {
@@ -289,17 +289,6 @@ impl Hw {
                     for dy in 0..2 {
                         let y = line * 2 + dy;
                         pixels[y * WIDTH..(y + 1) * WIDTH].copy_from_slice(&row);
-                    }
-                }
-            }
-            _ if self.raster.as_ref().is_some_and(|r| r.apple_valid) => {
-                let r = self.raster.as_ref().unwrap();
-                for line in 0..192 {
-                    for dy in 0..2 {
-                        let y = APPLE_Y + line * 2 + dy;
-                        let start = y * WIDTH + APPLE_X;
-                        pixels[start..start + 560]
-                            .copy_from_slice(&r.apple_shown[line * 560..(line + 1) * 560]);
                     }
                 }
             }
@@ -764,7 +753,7 @@ mod tests {
         let base = 3 * LINES_PER_FRAME;
         let at_line = |abs: u64| abs * TICKS_PER_LINE + ACTIVE_START + 1;
         h.raster_to(at_line(base));
-        for abs in base..=base + DISPLAY_START + 196 {
+        for abs in base..=base + DISPLAY_START + 200 {
             if abs == base + DISPLAY_START + 4 + 96 {
                 h.sw.text = false;
                 h.sw.hires = true; // switch to hires half way down the picture
@@ -852,6 +841,34 @@ mod tests {
     fn beam_to(h: &mut Hw, line: u64, tick: u64) {
         h.time = line * TICKS_PER_LINE + tick;
         h.raster_to(h.time);
+    }
+
+    #[test]
+    fn a_brief_switch_off_in_the_blanking_interval_does_not_blank_the_picture() {
+        let mut h = shr();
+        h.slow_ram[0x1_2000..0x1_2000 + 160 * 200].fill(0x11);
+        set_colour1(&mut h, 0x0F00);
+        beam_to(&mut h, DISPLAY_START, 0);
+        beam_to(&mut h, VBL_LINE, 0);
+        assert_eq!(h.render_frame(false).pixel(10, 10), 0xFF0000);
+        // The X-Mas demo turns Super Hi-Res off for about a millisecond each frame, below the picture.
+        h.newvideo = 0x01;
+        beam_to(&mut h, VBL_LINE + 3, 0);
+        assert_eq!(
+            h.render_frame(false).pixel(10, 10),
+            0xFF0000,
+            "still the last frame"
+        );
+        h.newvideo = 0x80;
+        beam_to(&mut h, VBL_LINE + 6, 0);
+        assert_eq!(h.render_frame(false).pixel(10, 10), 0xFF0000);
+        // Left off for a whole frame, the Apple II picture takes over.
+        h.newvideo = 0x01;
+        h.slow_ram[0x400..0x800].fill(0xA0);
+        for line in VBL_LINE..VBL_LINE + 270 {
+            beam_to(&mut h, line, ACTIVE_START + 1);
+        }
+        assert_ne!(h.render_frame(false).pixel(10, 10), 0xFF0000);
     }
 
     #[test]
