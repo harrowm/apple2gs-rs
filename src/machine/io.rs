@@ -24,7 +24,9 @@ impl Hw {
             0x16 => flag(sw.altzp) | low,
             0x17 => flag(sw.slotc3rom) | low,
             0x18 => flag(sw.store80) | low,
-            0x19 => flag(!self.in_vblank()) | low,
+            // On the IIgs bit 7 is HIGH during vertical blanking, the reverse of the IIe (Apple IIgs
+            // Technical Note #40). The Hardware Reference table says "1 = not VBL"; that is the IIe.
+            0x19 => flag(self.in_vblank()) | low,
             0x1A => flag(sw.text) | low,
             0x1B => flag(sw.mixed) | low,
             0x1C => flag(sw.page2) | low,
@@ -324,12 +326,12 @@ mod tests {
         assert_eq!(h.io_read(0xC02F) & 0x7F, 0);
         h.time += clock::TICKS_PER_LINE / 2;
         assert!(h.io_read(0xC02F) & 0x7F >= 0x40);
-        // $C019 is low during vertical blanking.
+        // $C019 is high during vertical blanking (the IIgs is the reverse of the IIe: TN #40).
         h.time = clock::TICKS_PER_LINE * 230;
         assert!(h.in_vblank());
-        assert_eq!(h.io_read(0xC019) & 0x80, 0);
-        h.time = clock::TICKS_PER_LINE * 50;
         assert_eq!(h.io_read(0xC019) & 0x80, 0x80);
+        h.time = clock::TICKS_PER_LINE * 50;
+        assert_eq!(h.io_read(0xC019) & 0x80, 0);
     }
 
     #[test]
@@ -490,9 +492,9 @@ mod tests {
             }
         }
         h.time = clock::TICKS_PER_LINE * 50;
-        assert_eq!(h.io_read(0xC019), 0xC1);
-        h.time = clock::TICKS_PER_LINE * 230;
         assert_eq!(h.io_read(0xC019), 0x41);
+        h.time = clock::TICKS_PER_LINE * 230;
+        assert_eq!(h.io_read(0xC019), 0xC1);
     }
 
     #[test]

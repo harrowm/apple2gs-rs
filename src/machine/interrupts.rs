@@ -6,9 +6,10 @@
 
 use super::clock::{self, LINES_PER_FRAME, MASTER_HZ, TICKS_PER_FRAME, TICKS_PER_LINE};
 
-/// Frame line (0-261) on which vertical blanking starts: the first line after 200 display lines
-/// (frame line 0 is vertical count `$FA`, the display starts at line 6).
-pub const VBL_LINE: u64 = 6 + 200;
+/// Frame line (0-261) on which vertical blanking starts: display line 192, whatever the mode, eight
+/// lines before the bottom of a Super Hi-Res picture (Apple IIgs Technical Note #40). Frame line 0 is
+/// vertical count `$FA`; the display starts at line 6.
+pub const VBL_LINE: u64 = 6 + 192;
 /// First frame line of the visible display.
 pub const DISPLAY_START: u64 = 6;
 
@@ -187,5 +188,13 @@ mod tests {
         assert!(!in_vblank((VBL_LINE - 1) * TICKS_PER_LINE));
         assert!(in_vblank(VBL_LINE * TICKS_PER_LINE));
         assert_eq!(vertical_count(DISPLAY_START), 0x100);
+    }
+
+    #[test]
+    fn blanking_starts_at_display_line_192_and_the_vbl_interrupt_with_it() {
+        assert_eq!(VBL_LINE, DISPLAY_START + 192);
+        assert!(!in_vblank((DISPLAY_START + 191) * TICKS_PER_LINE));
+        assert!(in_vblank((DISPLAY_START + 192) * TICKS_PER_LINE));
+        assert!(in_vblank((DISPLAY_START - 1) * TICKS_PER_LINE));
     }
 }

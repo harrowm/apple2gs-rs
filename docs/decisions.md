@@ -83,7 +83,8 @@ The chip is stepped lazily to the machine clock on every register access and onc
 poll. A scan updates all active oscillators at one instant (not slot by slot), which is inaudible. Output is
 resampled by sample-and-hold to a fixed 48 kHz mono stream with all oscillators summed (the real chip routes
 them to 8 voice channels; the IIGS mixes them for the speaker). The speaker at `$C030` is added as a +/-0.25
-square wave. The mix divisor (128 x 255 x 8) is a loudness choice, not from a document.
+square wave. The mix divisor (128 x 255 x `MIX_DIVISOR`) is a loudness choice, not from a document: it was 8, which measured
+10-13 dB (RMS) quieter than recordings of real hardware playing the same demos (X-Mas, Modulae, Nucleus); now 2.
 
 ## D14. Sync/AM and swap are interpreted from a terse datasheet (M6)
 Sync (even oscillator): when it completes a cycle it restarts itself and its odd partner. AM (odd oscillator):
@@ -190,6 +191,15 @@ border pixel is coloured by the log at the time the beam passes it (a pixel is 7
 changes the border part-way along a line gets stripes, as the X-Mas demo's scroller does. The canvas is shown once
 the bottom border is drawn (`FRAME_END`, scan line 226), not at the end of the 200th row. Apple II pictures leave the
 border showing round them. The border history is not saved in a state: a loaded state starts with its saved colour.
+
+## D28. `$C019` is high during vertical blank, and blank starts at display line 192
+The Hardware Reference says `$C019` bit 7 is 1 when not in vertical blank. Apple IIgs Technical Note #40 ("VBL
+Signal", revised July 1989) says the IIgs is the reverse of the IIe: bit 7 is high while the screen is blanked, and
+blanking begins at scan line 192 whatever the mode (eight lines before the bottom of Super Hi-Res), with the VBL
+interrupt. We followed the Reference until the X-Mas demo showed red tearing: its draw loop waits for the blanking
+bit to *rise* (`LDA $C019 / BPL`), so with the wrong polarity it started its pass at the end of blanking instead of the
+start, and wrote about 15 rows behind the beam. With TN #40's polarity the tearing is gone and the loop's speed against the
+recording is unchanged. The ROM waits on both edges of the bit in two places, so it does not settle the question.
 
 ## D24. Fast-RAM refresh is a one-cycle stall every 50 ticks
 The Hardware Reference puts refresh at about 8% for programs in RAM, one cycle about every 3.5 us, hidden when the

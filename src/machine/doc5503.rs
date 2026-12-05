@@ -100,6 +100,11 @@ impl Osc {
     }
 }
 
+/// How many full-scale oscillators the mix can hold before it clips. A loudness choice, not from a
+/// document: 8 made us 10-13 dB quieter than recordings of real hardware playing the same music
+/// (X-Mas, Modulae, Nucleus), and 2 matches them with headroom.
+const MIX_DIVISOR: f32 = 2.0;
+
 /// The oscillator chip.
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct Doc {
@@ -288,7 +293,7 @@ impl Doc {
     /// The current mono mix: the sum of every oscillator's last output, scaled to -1..1.
     fn mix(&self) -> f32 {
         let sum: i32 = self.osc.iter().take(self.active()).map(|o| o.out).sum();
-        let v = sum as f32 / (128.0 * 255.0 * 8.0) * f32::from(self.master) / 15.0;
+        let v = sum as f32 / (128.0 * 255.0 * MIX_DIVISOR) * f32::from(self.master) / 15.0;
         (v + self.speaker).clamp(-1.0, 1.0)
     }
 
@@ -515,7 +520,7 @@ mod tests {
         let s = doc.take_samples();
         assert!(!s.is_empty());
         let last = *s.last().unwrap();
-        let expect = (0xC0 as f32 - 128.0) * 255.0 / (128.0 * 255.0 * 8.0);
+        let expect = (0xC0 as f32 - 128.0) * 255.0 / (128.0 * 255.0 * MIX_DIVISOR);
         assert!((last - expect).abs() < 1e-3, "{last} vs {expect}");
         doc.write(0x40, 0x00);
         doc.advance(4_000_000, &ram);
@@ -716,7 +721,7 @@ mod tests {
         let want = (0x70 - 128) * 0xFF; // the accumulator moves before the sample is read: entry 1
         assert_eq!(d.outputs()[0], want);
         assert!(d.outputs()[1..].iter().all(|&o| o == 0));
-        let full = want as f32 / (128.0 * 255.0 * 8.0);
+        let full = want as f32 / (128.0 * 255.0 * MIX_DIVISOR);
         assert!((d.mix() - full).abs() < 1e-7, "mix at full master volume");
         d.master = 0;
         assert_eq!(d.mix(), 0.0, "master volume scales the mix");

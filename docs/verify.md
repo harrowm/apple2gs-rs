@@ -10,7 +10,10 @@ Checked against hwref_hires so far: Sound Control register bits (`sound.rs`), mo
 (bit 7 button-up, bit 6 sign) in `adb.rs`. The manual says Y is read first; the ROM's reader (FE:B1E1) takes the
 first byte as X, which is what `adb.rs` follows.
 
-- `$C019` polarity: Hardware Reference says bit 7 = 1 when NOT in vertical blank. Implemented so. (checked: doc)
+- `$C019` polarity: bit 7 = 1 DURING vertical blank (Apple IIgs Technical Note #40, revised July 1989: the IIgs is the
+  reverse of the IIe). The Hardware Reference table says "1 = not VBL", which is wrong for the IIgs. (checked: TN #40, and
+  the X-Mas demo, which waits on it, stops tearing)
+- Vertical blank starts at display line 192, and the VBL interrupt with it (TN #40). *(verify: against a real machine)*
 - VBL start line, VERTCNT/HORIZCNT bit layout (`io.rs`): from memory, not yet checked.
 - RTC command encoding (`rtc.rs`): from memory; the ROM accepts the resulting BRAM.
 - ADB micro command parameter counts (`adb.rs`): only SYNC (8 bytes) observed; the rest are from memory.
