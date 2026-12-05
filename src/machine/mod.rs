@@ -701,10 +701,112 @@ mod tests {
         assert_eq!(Bus::read_vector(&mut gs.hw, 0xFFFC), 0x00);
         let t = gs.hw.time;
         Bus::idle(&mut gs.hw, 0);
+        assert!(gs.hw.time > t, "an internal cycle takes time");
+        let t = gs.hw.time;
         Bus::idle_write_locked(&mut gs.hw, 0, 0);
-        assert!(gs.hw.time > t, "internal cycles take time");
+        assert!(gs.hw.time > t, "so does one with the write lock held");
         assert!(!Bus::take_nmi_edge(&mut gs.hw));
         assert!(!Bus::irq_asserted(&mut gs.hw));
+        // An enabled interrupt that is pending asserts the line.
+        gs.hw.irq.inten = 0x08; // vertical blank
+        gs.hw.irq.flags = 0x08;
+        assert!(Bus::irq_asserted(&mut gs.hw));
+    }
+
+    #[test]
+    fn running_for_no_time_does_nothing_and_a_disk_call_costs_a_little() {
+        let mut gs = gs_running(&[0xEA, 0x4C, 0x01, 0x03]);
+        let (t, pc) = (gs.hw.time, gs.cpu.regs.pc);
+        gs.run_ticks(0);
+        assert_eq!(
+            (gs.hw.time, gs.cpu.regs.pc),
+            (t, pc),
+            "not even one instruction"
+        );
+        // A call to the firmware stub takes about 2,000 ticks, not millions.
+        let mut gs = gs_running(&prodos_read(smartport::PRODOS_ENTRY));
+        gs.hw.slot_reg = 0x80;
+        gs.hw.smartport.insert(blocks(), true, None);
+        gs.run_ticks(20_000);
+        assert!(
+            (20_000..30_000).contains(&gs.hw.time),
+            "time is {}",
+            gs.hw.time
+        );
+    }
+
+    /// The host's device count (SmartPort STATUS, unit 0, code 0) is where the slot-7 entry and
+    /// the built-in slot-5 entry differ: slot 5 reports no devices.
+    #[test]
+    fn only_the_slot_7_entry_enumerates_devices() {
+        let count = |entry: u16, card: u8| {
+            let program = [
+                0x20,
+                entry as u8,
+                (entry >> 8) as u8,
+                0x00, // STATUS
+                0x00,
+                0x04, // parameter list at $0400
+                0x4C,
+                0x06,
+                0x03, // spin
+            ];
+            let mut gs = gs_running(&program);
+            for (i, b) in [3u8, 0, 0x00, 0x30, 0].iter().enumerate() {
+                gs.hw.poke(0x400 + i as u32, *b);
+            }
+            gs.hw.poke(0x3000, 0xEE);
+            gs.hw.slot_reg = card;
+            gs.hw.smartport.insert(blocks(), true, None);
+            gs.run_ticks(20_000);
+            assert_eq!(gs.cpu.regs.pc, 0x0306, "the call returned");
+            gs.hw.peek(0x3000)
+        };
+        assert_eq!(count(smartport::SMARTPORT_ENTRY, 0x80), 1);
+        assert_eq!(count(smartport::SLOT5_SMARTPORT_ENTRY, 0), 0);
+    }
+
+    #[test]
+    fn a_slot_5_card_is_not_the_built_in_firmware() {
+        let mut gs = gs_running(&[0xEA]);
+        gs.hw.smartport.insert(blocks(), true, None);
+        gs.cpu.regs.pc = smartport::SLOT5_PRODOS_ENTRY;
+        assert!(gs.at_disk_entry().is_some(), "the ROM's firmware");
+        gs.hw.slot_reg = 0x20; // slot 5 is a card, so its ROM is the card's
+        assert!(gs.at_disk_entry().is_none());
+    }
+
+    #[test]
+    fn a_read_only_file_or_a_woz_image_is_write_protected() {
+        let mut gs = gs_running(&[0xEA]);
+        let p = temp("ro.dsk", &vec![0u8; gcr525::DISK_BYTES]);
+        gs.insert_disk525(&p, 0).unwrap();
+        let protected = |gs: &Gs| {
+            gs.hw.iwm.drives525[0]
+                .disk
+                .as_ref()
+                .unwrap()
+                .write_protected
+        };
+        assert!(!protected(&gs), "a writable sector image");
+        let mut perms = std::fs::metadata(&p).unwrap().permissions();
+        perms.set_readonly(true);
+        std::fs::set_permissions(&p, perms.clone()).unwrap();
+        gs.insert_disk525(&p, 0).unwrap();
+        assert!(protected(&gs), "a read-only file");
+        #[allow(clippy::permissions_set_readonly_false)]
+        perms.set_readonly(false);
+        std::fs::set_permissions(&p, perms).unwrap();
+        let _ = std::fs::remove_file(p);
+    }
+
+    #[test]
+    fn a_140k_image_with_a_header_is_judged_as_a_5_25_inch_disk() {
+        let mut gs = gs_running(&[0xEA]);
+        let p = temp("hdr.dsk", &vec![0u8; gcr525::DISK_BYTES + 64]);
+        let err = gs.insert_floppy(&p).unwrap_err();
+        assert!(err.contains("5.25"), "{err}");
+        let _ = std::fs::remove_file(p);
     }
 
     /// A 3.5" write seen by the IWM reaches the image file, the power-cycle copy and the drive's
