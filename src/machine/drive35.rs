@@ -387,4 +387,70 @@ mod tests {
         d.status(0x03, 0);
         assert_eq!(d.side, 1);
     }
+
+    #[test]
+    fn a_step_takes_about_12_ms_of_14_mhz_ticks() {
+        let mut d = drive_with_disk();
+        d.control(0x04, 1_000);
+        assert!(
+            !d.status(0x04, 1_000 + 171_000),
+            "still stepping at 11.9 ms"
+        );
+        assert!(d.status(0x04, 1_000 + 173_000), "settled by 12.1 ms");
+    }
+
+    #[test]
+    fn the_head_counts_tracks_and_stops_at_the_last() {
+        let mut d = drive_with_disk();
+        assert_eq!(d.track(), 0);
+        d.control(0x00, 0); // inward
+        d.control(0x04, 0);
+        d.control(0x04, 0);
+        assert_eq!(d.track(), 2);
+        for _ in 0..100 {
+            d.control(0x04, 0);
+        }
+        assert_eq!(d.track(), gcr35::TRACKS - 1);
+        assert_eq!(d.track(), 79);
+    }
+
+    /// At track 0 the disk turns at 394 rpm, so a revolution is about 2.18 million ticks and the
+    /// tachometer level flips every 1/120 of it, 18,170 ticks.
+    #[test]
+    fn the_tachometer_flips_every_18170_ticks_at_track_0() {
+        let mut d = drive_with_disk();
+        assert!(!d.status(0x0E, 0), "stopped: low");
+        d.control(0x08, 0);
+        assert!(d.status(0x0E, 18_000));
+        assert!(!d.status(0x0E, 18_400));
+        assert!(!d.status(0x0E, 36_000));
+        assert!(d.status(0x0E, 36_600));
+        assert_eq!(d.revolution_ticks(), 2_180_433);
+    }
+
+    #[test]
+    fn the_double_sided_and_drive_installed_lines() {
+        let mut d = Drive35::default();
+        assert!(d.status(0x09, 0), "an empty drive reads as double-sided");
+        d.insert(Disk35::new(vec![0; 409_600]).unwrap());
+        assert!(!d.status(0x09, 0), "400K is single-sided");
+        d.insert(Disk35::new(vec![0; 819_200]).unwrap());
+        assert!(d.status(0x09, 0), "800K is double-sided");
+        assert!(!d.status(0x0F, 0), "low: a drive is connected");
+        assert!(d.status(0x05, 0), "an unassigned function reads high");
+        assert!(d.status(0x0D, 0));
+    }
+
+    #[test]
+    fn instantaneous_data_is_the_first_bit_of_the_track_under_the_head() {
+        let mut d = Drive35::default();
+        assert!(!d.status(0x01, 0), "no disk, no data");
+        assert!(!d.status(0x03, 0));
+        d.insert(Disk35::new(vec![0; 819_200]).unwrap());
+        for f in [0x01, 0x03] {
+            let first = d.status(f, 0);
+            assert_eq!(first, d.track_bits()[0]);
+            assert!(first, "a track starts with sync bits");
+        }
+    }
 }
