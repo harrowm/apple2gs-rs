@@ -132,6 +132,7 @@ Checked by running them in the emulator (the demos against videos of a real mach
 | Montezuma GS | A modern IIgs game | Tested | Runs from a System 6 hard disk with 8 MB of RAM |
 | Rastan, Out of This World, Task Force | Native 16-bit games: shadowed Super Hi-Res, tight vertical-blank timing | TBC | |
 | California demo (GSA, 1990) | A demo: graphics and sound | Partly | Boots on ROM 3 with 1 MB and runs through the title, the licence plate and the chessboard scroller. Sound and timing are not yet compared with a recording |
+| Arkanoid | A game | Tested | Works |
 | Gauntlet (Mindscape) | A simple 8-bit game: basic Super Hi-Res rendering and standard system calls | TBC | |
 
 ## Tests
