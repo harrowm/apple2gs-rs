@@ -50,6 +50,9 @@ impl Hw {
             0x2D => self.slot_reg,
             0x2E => self.vertical_counter(),
             0x2F => self.horizontal_counter(),
+            // $C032 is write-only (see the write arm), but the manual says to change it with read-modify-write,
+            // so software does read it: the bits come from the floating bus, as on the real machine.
+            0x32 => self.bus_latch,
             0x33 => self.clock_data,
             0x34 => self.border & 0x3F, // transfers complete at once: busy (bit 7) reads 0
             0x35 => self.shadow.0,
@@ -375,6 +378,13 @@ mod tests {
         h.irq.flags = 0xFF;
         assert_eq!(h.io_read(0xC047), 0);
         h.io_write(0xC047, 0);
+        h.bus_latch = 0xC0;
+        assert_eq!(
+            h.io_read(0xC032),
+            0xC0,
+            "the floating bus, for a read-modify-write"
+        );
+        assert!(!h.unknown_io.contains_key(&0xC032));
         h.io_write(0xC032, 0x00);
         // The ROM's vector stubs at $C071-$C07F.
         let want = h.rom[h.rom.len() - 0x10000 + 0xC075];
