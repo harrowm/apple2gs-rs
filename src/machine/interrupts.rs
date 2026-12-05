@@ -197,4 +197,161 @@ mod tests {
         assert!(in_vblank((DISPLAY_START + 192) * TICKS_PER_LINE));
         assert!(in_vblank((DISPLAY_START - 1) * TICKS_PER_LINE));
     }
+
+    #[test]
+    fn the_vgc_register_shows_status_and_enable_bits_and_bit_7_for_an_enabled_pending_interrupt() {
+        for status in [0x00, 0x20, 0x40, 0x60] {
+            for enable in [0x00, 0x02, 0x04, 0x06] {
+                let i = Interrupts {
+                    vgc_status: status,
+                    vgc_enable: enable,
+                    ..Interrupts::default()
+                };
+                let pending = (status & VGC_SEC_STATUS != 0 && enable & VGC_SEC_EN != 0)
+                    || (status & VGC_SCAN_STATUS != 0 && enable & VGC_SCAN_EN != 0);
+                let want = u8::from(pending) << 7 | status | enable;
+                assert_eq!(
+                    i.vgc_register(),
+                    want,
+                    "status {status:02x} enable {enable:02x}"
+                );
+                assert_eq!(i.irq(), pending, "status {status:02x} enable {enable:02x}");
+            }
+        }
+    }
+
+    #[test]
+    fn writing_a_zero_to_a_status_bit_clears_that_bit_only() {
+        let after = |value: u8| {
+            let mut i = Interrupts {
+                vgc_status: 0x60,
+                ..Interrupts::default()
+            };
+            i.clear_vgc(value);
+            i.vgc_status
+        };
+        assert_eq!(after(0x00), 0x00, "both cleared");
+        assert_eq!(
+            after(0x20),
+            0x20,
+            "bit 6 written 0: the one-second status goes, scan-line stays"
+        );
+        assert_eq!(
+            after(0x40),
+            0x40,
+            "bit 5 written 0: the scan-line status goes, one-second stays"
+        );
+        assert_eq!(after(0x60), 0x60, "ones change nothing");
+        assert_eq!(after(0x9F), 0x00, "the other bits play no part");
+        assert_eq!(after(0xFF), 0x60);
+    }
+
+    #[test]
+    fn each_timer_interrupt_needs_its_own_enable_bit() {
+        let irq = |flags: u8, inten: u8| {
+            Interrupts {
+                flags,
+                inten,
+                ..Interrupts::default()
+            }
+            .irq()
+        };
+        assert!(irq(FLAG_VBL, INTEN_VBL));
+        assert!(irq(FLAG_QSEC, INTEN_QSEC));
+        assert!(irq(FLAG_VBL | FLAG_QSEC, INTEN_VBL));
+        assert!(irq(FLAG_VBL | FLAG_QSEC, INTEN_QSEC));
+        assert!(
+            !irq(FLAG_VBL, INTEN_QSEC),
+            "VBL pending, only the quarter-second enabled"
+        );
+        assert!(
+            !irq(FLAG_QSEC, INTEN_VBL),
+            "quarter-second pending, only VBL enabled"
+        );
+        assert!(!irq(FLAG_VBL | FLAG_QSEC, 0));
+        assert!(!irq(0, INTEN_VBL | INTEN_QSEC));
+    }
+
+    #[test]
+    fn clearing_the_timer_flags_clears_both_and_nothing_else() {
+        let mut i = Interrupts {
+            flags: 0xFF,
+            ..Interrupts::default()
+        };
+        i.clear_timer_flags();
+        assert_eq!(i.flags, 0xE7, "only the VBL and quarter-second bits go");
+    }
+
+    #[test]
+    fn the_quarter_second_and_one_second_events_repeat_at_their_own_rate() {
+        let quarter = (MASTER_HZ / 4.0) as u64;
+        let second = MASTER_HZ as u64;
+        let mut i = Interrupts {
+            vgc_enable: VGC_SEC_EN,
+            ..Interrupts::default()
+        };
+        i.advance(quarter - 1, |_| false);
+        assert_eq!(i.flags & FLAG_QSEC, 0);
+        i.advance(quarter, |_| false);
+        assert_ne!(i.flags & FLAG_QSEC, 0);
+        // Clear it, and the next one is a quarter of a second after the first.
+        i.clear_timer_flags();
+        i.advance(2 * quarter - 1, |_| false);
+        assert_eq!(i.flags & FLAG_QSEC, 0);
+        i.advance(2 * quarter, |_| false);
+        assert_ne!(i.flags & FLAG_QSEC, 0);
+        // One second: the status appears at the second, is cleared, and returns at the next.
+        i.advance(second, |_| false);
+        assert_ne!(i.vgc_status & VGC_SEC_STATUS, 0);
+        i.clear_vgc(0);
+        i.advance(2 * second - 1, |_| false);
+        assert_eq!(i.vgc_status & VGC_SEC_STATUS, 0);
+        i.advance(2 * second, |_| false);
+        assert_ne!(i.vgc_status & VGC_SEC_STATUS, 0);
+    }
+
+    #[test]
+    fn the_vbl_flag_returns_exactly_one_frame_after_the_last_one() {
+        let first = VBL_LINE * TICKS_PER_LINE;
+        let mut i = Interrupts::default();
+        i.advance(first + 3 * TICKS_PER_FRAME, |_| false); // three frames missed in one go
+        i.clear_timer_flags();
+        i.advance(first + 4 * TICKS_PER_FRAME - 1, |_| false);
+        assert_eq!(i.flags & FLAG_VBL, 0);
+        i.advance(first + 4 * TICKS_PER_FRAME, |_| false);
+        assert_ne!(i.flags & FLAG_VBL, 0);
+    }
+
+    #[test]
+    fn a_frame_is_scanned_for_exactly_its_200_visible_lines() {
+        let mut i = Interrupts {
+            vgc_enable: VGC_SCAN_EN,
+            ..Interrupts::default()
+        };
+        let mut asked = Vec::new();
+        i.advance(TICKS_PER_FRAME - 1, |line| {
+            asked.push(line);
+            false
+        });
+        assert_eq!(asked, (0..200).collect::<Vec<u64>>());
+    }
+
+    #[test]
+    fn with_scan_line_interrupts_off_the_scan_skips_to_the_present_instead_of_replaying() {
+        let mut i = Interrupts::default(); // scan-line interrupts disabled
+        let mut asked = 0;
+        i.advance(10 * TICKS_PER_FRAME + 100 * TICKS_PER_LINE, |_| {
+            asked += 1;
+            false
+        });
+        assert!(asked <= 1, "{asked} lines examined");
+        // Turning it on later looks only at lines from then on.
+        i.vgc_enable = VGC_SCAN_EN;
+        let mut seen = Vec::new();
+        i.advance(10 * TICKS_PER_FRAME + 103 * TICKS_PER_LINE, |l| {
+            seen.push(l);
+            false
+        });
+        assert_eq!(seen.len(), 3, "{seen:?}");
+    }
 }

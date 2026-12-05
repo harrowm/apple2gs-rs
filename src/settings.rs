@@ -265,4 +265,110 @@ mod tests {
         assert!(err.is_err());
         std::fs::remove_file(&file).ok();
     }
+
+    #[test]
+    fn a_ram_size_must_be_a_multiple_of_64_kb_between_256_and_8192() {
+        let ram = |kb: usize| {
+            Settings {
+                ram_kb: kb,
+                ..Settings::default()
+            }
+            .sanitised()
+            .ram_kb
+        };
+        for good in [256, 320, 1024, 2048, 8192] {
+            assert_eq!(ram(good), good, "{good} KB is allowed");
+        }
+        for bad in [0, 64, 255, 257, 300, 1000, 8193, 8256, 65_536] {
+            assert_eq!(ram(bad), 1024, "{bad} KB is not");
+        }
+    }
+
+    #[test]
+    fn sanitising_keeps_good_values_and_clamps_each_number_to_its_range() {
+        let good = Settings {
+            ram_kb: 2048,
+            speed: 2.0,
+            volume: 0.5,
+            mouse_speed: 2.0,
+            muted: true,
+            ..Settings::default()
+        };
+        assert_eq!(good.clone().sanitised(), good);
+        let low = Settings {
+            speed: 0.0,
+            volume: -1.0,
+            mouse_speed: -3.0,
+            ..Settings::default()
+        }
+        .sanitised();
+        assert_eq!((low.speed, low.volume, low.mouse_speed), (0.1, 0.0, 0.25));
+        let high = Settings {
+            speed: 99.0,
+            volume: 9.0,
+            mouse_speed: 99.0,
+            ..Settings::default()
+        }
+        .sanitised();
+        assert_eq!(
+            (high.speed, high.volume, high.mouse_speed),
+            (32.0, 1.0, 4.0)
+        );
+    }
+
+    #[test]
+    fn loading_tells_a_missing_file_from_a_bad_one_from_a_good_one() {
+        let dir = scratch("load");
+        std::fs::create_dir_all(&dir).unwrap();
+        // No home folder, and no file: the defaults and nothing to say.
+        assert_eq!(Settings::load_from(None), (Settings::default(), None));
+        assert_eq!(
+            Settings::load_from(Some(dir.join("absent.json"))),
+            (Settings::default(), None)
+        );
+        // Not JSON: the defaults and a message naming the file.
+        let bad = dir.join("bad.json");
+        std::fs::write(&bad, "{ not json").unwrap();
+        let (settings, problem) = Settings::load_from(Some(bad.clone()));
+        assert_eq!(settings, Settings::default());
+        let problem = problem.unwrap();
+        assert!(problem.contains("is not valid settings"), "{problem}");
+        assert!(problem.contains("bad.json"), "{problem}");
+        // A folder where the file should be: it exists but cannot be read.
+        let (settings, problem) = Settings::load_from(Some(dir.clone()));
+        assert_eq!(settings, Settings::default());
+        assert!(problem.unwrap().starts_with("cannot read "));
+        // A good file with a wild value is loaded and pulled into range.
+        let good = dir.join("good.json");
+        std::fs::write(&good, r#"{"volume": 7.0, "muted": true}"#).unwrap();
+        let (settings, problem) = Settings::load_from(Some(good));
+        assert_eq!(problem, None);
+        assert!(settings.muted);
+        assert_eq!(settings.volume, 1.0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn saving_needs_a_place_and_reports_a_failure() {
+        assert_eq!(
+            Settings::default().save_to(None),
+            Err("no home folder to save the settings in".to_string())
+        );
+        let dir = scratch("save");
+        std::fs::create_dir_all(&dir).unwrap();
+        // The folder to create is occupied by a file.
+        let blocker = dir.join("blocker");
+        std::fs::write(&blocker, "x").unwrap();
+        let result = Settings::default().save_to(Some(blocker.join("settings.json")));
+        assert!(result.is_err());
+        // The file itself is a folder.
+        let result = Settings::default().save_to(Some(dir.clone()));
+        assert!(result.is_err());
+        // A good save writes readable JSON.
+        let path = dir.join("ok.json");
+        Settings::default().save_to(Some(path.clone())).unwrap();
+        let text = std::fs::read_to_string(path).unwrap();
+        assert!(text.contains("\"ram_kb\": 1024"), "{text}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

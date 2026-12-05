@@ -3,7 +3,10 @@
 # The window (src/bin) needs a display, and video.rs is pixel output that the tests cannot judge
 # one mutant at a time, so neither is mutated. The library is built without the window, as CI does.
 additional_cargo_args = ["--no-default-features"]
-exclude_globs = ["src/bin/**", "src/machine/video.rs"]
+# src/settings.rs only exists with the `gui` feature, which this run leaves out, so its tests never run here and
+# every mutant would show as missed. It is checked by hand instead, which is 26 of 26 caught:
+# `cargo mutants --features gui -f src/settings.rs`.
+exclude_globs = ["src/bin/**", "src/machine/video.rs", "src/settings.rs"]
 
 # Mutants that cannot be told apart from the original code go here, each checked by hand, with the
 # line and column in the pattern so a real mutant on the same line is not hidden. Refresh the
@@ -30,6 +33,9 @@ exclude_re = [
     # smartport.rs blank_prodos_volume: `data[h + 0x1C] = 0` and `data[h + 0x1D] = 0` store a zero into a vector that
     # is already all zero, so a different index (h - 0x1C, h * 0x1C, ...) changes nothing.
     'smartport\.rs:(151|152):12: replace \+ with [-*] in blank_prodos_volume',
+    # interrupts.rs: the `$C023` register joins bit 7, the status bits 5-6 and the enable bits 1-2, and the flag
+    # mask joins two different constant bits, so | and ^ agree.
+    'interrupts\.rs:(95:30|95:55|117:34): replace \| with \^',
     # memory.rs: `phys << 16 | a` and the like join bit fields that do not overlap, so | and ^ agree.
     'memory\.rs:(165:42|222:58|239:38|500:56): replace \| with \^',
     # gcr35.rs: `/` -> `*` makes each track about 1.2e10 cells (tens of GB): it killed a CI runner. Any test of
