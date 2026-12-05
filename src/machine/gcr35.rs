@@ -578,4 +578,160 @@ mod tests {
         let mut short = vec![0u8; 100];
         assert!(apply_track(&mut short, 1, 0, 0, &bits).is_empty());
     }
+
+    #[test]
+    fn blocks_are_numbered_track_by_track_with_the_sides_interleaved() {
+        assert_eq!(first_block(0, 1), 0);
+        assert_eq!(first_block(0, 2), 0);
+        assert_eq!(first_block(1, 1), 12);
+        assert_eq!(first_block(16, 1), 16 * 12);
+        assert_eq!(first_block(16, 2), 2 * 16 * 12);
+        assert_eq!(first_block(17, 2), 2 * (16 * 12 + 11));
+        assert_eq!(first_block(80, 2), 1600);
+        assert_eq!(first_block(80, 1), 800);
+    }
+
+    /// Bit positions where `bytes` appears in `bits`.
+    fn find_all(bits: &[bool], bytes: &[u8]) -> Vec<usize> {
+        let pattern = bits_of(bytes);
+        (0..bits.len() - pattern.len())
+            .filter(|&i| bits[i..i + pattern.len()] == pattern[..])
+            .collect()
+    }
+
+    #[test]
+    fn a_track_lays_its_sectors_out_with_the_gaps_the_format_calls_for() {
+        // Track 0 has 12 sectors in 76142 cells: 6345 each, of which the fields take 719 bytes, so
+        // 59 ten-cell syncs remain: 39 before the header, 16 between the fields, 4 after the data.
+        let image = test_image();
+        let bits = build_track(&image, 2, 0, 0);
+        let headers = find_all(&bits, &[0xD5, 0xAA, 0x96]);
+        let datas = find_all(&bits, &[0xD5, 0xAA, 0xAD]);
+        assert_eq!(headers.len(), 12);
+        assert_eq!(datas.len(), 12);
+        assert_eq!(headers[0], 39 * 10, "syncs before the first header");
+        assert_eq!(
+            datas[0] - headers[0],
+            80 + 16 * 10,
+            "header field, then 16 syncs"
+        );
+        assert_eq!(
+            headers[1] - headers[0],
+            (719 * 8) + 59 * 10,
+            "one sector's length"
+        );
+        // The rest of the revolution after the last sector is blank, and the stream is the full length.
+        assert_eq!(bits.len(), bits_per_revolution(0));
+        // An inner track has fewer, longer sectors with the same fixed gaps.
+        let inner = build_track(&image, 2, 79, 1);
+        let headers = find_all(&inner, &[0xD5, 0xAA, 0x96]);
+        assert_eq!(headers.len(), 8);
+        assert_eq!(headers[0], 40 * 10, "60 syncs: 40 before");
+        assert_eq!(headers[1] - headers[0], 719 * 8 + 60 * 10);
+    }
+
+    #[test]
+    fn a_sector_that_wraps_past_the_end_of_the_track_is_still_read() {
+        let image = test_image();
+        let bits = build_track(&image, 2, 4, 0);
+        // Cut the stream 50 bytes into the data field of the fifth sector on the track.
+        let datas = find_all(&bits, &[0xD5, 0xAA, 0xAD]);
+        let cut = datas[4] + 24 + 8 * 50;
+        let rotated: Vec<bool> = bits[cut..].iter().chain(&bits[..cut]).copied().collect();
+        let found = decode_track(&rotated, 2, 4, 0);
+        assert_eq!(
+            found.len(),
+            usize::from(sectors_on_track(4)),
+            "all of them, including the split one"
+        );
+    }
+
+    #[test]
+    fn every_part_of_the_data_checksum_must_match() {
+        let payload: Vec<u8> = (0..524usize).map(|i| (i * 5 + 3) as u8).collect();
+        let values = encode_data(&payload);
+        assert_eq!(values.len(), 703);
+        assert_eq!(decode_data(&values).as_deref(), Some(&payload[..]));
+        for k in 699..703 {
+            let mut bad = values.clone();
+            bad[k] ^= 1;
+            assert!(
+                decode_data(&bad).is_none(),
+                "checksum value {} damaged",
+                k - 699
+            );
+        }
+        let mut bad = values.clone();
+        bad[100] ^= 1;
+        assert!(decode_data(&bad).is_none() || decode_data(&bad).as_deref() != Some(&payload[..]));
+    }
+
+    /// A data field for `sector` (all-zero data and tags) as disk bytes.
+    fn data_field(sector: u8) -> Vec<u8> {
+        let mut field = vec![0xD5, 0xAA, 0xAD, GCR[usize::from(sector)]];
+        field.extend(
+            encode_data(&[0u8; 524])
+                .iter()
+                .map(|&v| GCR[usize::from(v)]),
+        );
+        field.extend([0xDE, 0xAA]);
+        field
+    }
+
+    #[test]
+    fn the_data_field_must_follow_the_header_closely_and_cannot_come_before_it() {
+        // Header at byte 8, its DE AA at bytes 16-17, then `filler` bytes, then the data field.
+        let with_gap = |filler: usize| {
+            let mut after = vec![0xFF; filler];
+            after.extend(data_field(0));
+            decode_track(&track_with_header(&after), 1, 2, 0).len()
+        };
+        assert_eq!(with_gap(0), 1);
+        assert_eq!(with_gap(37), 1, "the last place it is looked for");
+        assert_eq!(with_gap(38), 0, "one byte too far");
+        // A stray data mark just before the header must not be taken for the header's own.
+        let v = [2u8, 0, 0, 0x02];
+        let mut bytes = vec![0xFF; 8];
+        bytes.extend([0xD5, 0xAA, 0xAD, 0xFF]);
+        bytes.extend([0xD5, 0xAA, 0x96]);
+        bytes.extend(v.iter().map(|&x| GCR[usize::from(x)]));
+        bytes.push(GCR[usize::from(v[0] ^ v[1] ^ v[2] ^ v[3])]);
+        bytes.extend([0xDE, 0xAA, 0xFF, 0xFF]);
+        bytes.extend(data_field(0));
+        assert_eq!(decode_track(&bits_of(&bytes), 1, 2, 0).len(), 1);
+    }
+
+    #[test]
+    fn a_header_naming_a_sector_the_track_does_not_have_is_ignored() {
+        // Track 2 has 12 sectors, numbered 0-11: a header for sector 12 is not one of them.
+        let v = [2u8, 12, 0, 0x02];
+        let mut bytes = vec![0xFF; 8];
+        bytes.extend([0xD5, 0xAA, 0x96]);
+        bytes.extend(v.iter().map(|&x| GCR[usize::from(x)]));
+        bytes.push(GCR[usize::from(v[0] ^ v[1] ^ v[2] ^ v[3])]);
+        bytes.extend([0xDE, 0xAA, 0xFF, 0xFF]);
+        bytes.extend(data_field(12));
+        assert!(decode_track(&bits_of(&bytes), 1, 2, 0).is_empty());
+        // Sector 11 is the last that exists.
+        let v = [2u8, 11, 0, 0x02];
+        let mut ok = vec![0xFF; 8];
+        ok.extend([0xD5, 0xAA, 0x96]);
+        ok.extend(v.iter().map(|&x| GCR[usize::from(x)]));
+        ok.push(GCR[usize::from(v[0] ^ v[1] ^ v[2] ^ v[3])]);
+        ok.extend([0xDE, 0xAA, 0xFF, 0xFF]);
+        ok.extend(data_field(11));
+        assert_eq!(decode_track(&bits_of(&ok), 1, 2, 0).len(), 1);
+    }
+
+    #[test]
+    fn side_1_sectors_are_applied_to_the_blocks_after_side_0s() {
+        let image = test_image();
+        let mut copy = image.clone();
+        let mut edited = image.clone();
+        let block = first_block(5, 2) + usize::from(sectors_on_track(5)) + 3;
+        edited[block * 512 + 7] ^= 0x33;
+        let bits = build_track(&edited, 2, 5, 1);
+        assert_eq!(apply_track(&mut copy, 2, 5, 1, &bits), vec![block]);
+        assert_eq!(copy, edited);
+    }
 }

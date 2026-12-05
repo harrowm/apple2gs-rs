@@ -11,9 +11,15 @@ exclude_globs = ["src/bin/**", "src/machine/video.rs"]
 exclude_re = [
     # doc5503.rs: the frequency's two bytes and the address's bank, base and offset bits do not overlap
     # (| = ^); `t > seg_start` only skips adding a zero-length area; the interrupt register's idle
-    # value `0xC1 | n << 1` joins disjoint bits.
-    'doc5503\.rs:(71:38|94:14|94:21|243:22): replace \| with \^',
-    'doc5503\.rs:282:14: replace > with >= in Doc::settle',
+    # value `0xC1 | n << 1` joins disjoint bits, and so do `size_res | 0x80` (the register is stored
+    # `& 0x7F`), `enable | 0xC1` (stored `& 0x3E`) and `0x41 | n << 1`; a write to a read-only
+    # register falls through to the same do-nothing arm as an unknown one.
+    'doc5503\.rs:(71:38|94:14|94:21|195:49|197:33|240:22|248:22): replace \| with \^',
+    'doc5503\.rs:287:14: replace > with >= in Doc::settle',
+    'doc5503\.rs:210:13: delete match arm 0x60\.\.= 0x7F in Doc::write',
+    # iwm.rs: `|` joins bit fields that cannot overlap (the function's four lines, the shifted-in bit
+    # under a cleared low bit, the handshake and status flags and their fixed bits), so ^ agrees.
+    'iwm\.rs:(164:26|164:45|164:75|241:42|267:38|267:68|288:28|288:54): replace \| with \^',
     # memory.rs: `phys << 16 | a` and the like join bit fields that do not overlap, so | and ^ agree.
     'memory\.rs:(165:42|222:58|239:38|500:56): replace \| with \^',
     # gcr35.rs: `/` -> `*` makes each track about 1.2e10 cells (tens of GB): it killed a CI runner. Any test of

@@ -535,4 +535,249 @@ mod tests {
         assert_eq!(piece.1, edited[logical * 256..logical * 256 + 256]);
         assert_eq!(pieces.len(), 16, "all sixteen sectors decode");
     }
+
+    /// A 5.25" disk whose track 0 is `bits` (every half-track reads it).
+    fn disk_of(bits: Vec<bool>) -> Disk525 {
+        Disk525 {
+            tracks: vec![bits],
+            quarter: vec![Some(0); 160],
+            write_protected: false,
+            format: crate::machine::gcr525::Format::Other,
+        }
+    }
+
+    /// An IWM with a 3.5" disk in drive 1, 3.5" drives selected and the enable line on.
+    fn iwm_35() -> Iwm {
+        let mut iwm = Iwm::default();
+        assert!(iwm.insert35(0, vec![0; 819_200]));
+        iwm.disk_reg = 0x40;
+        iwm.access(0x9, 0);
+        iwm
+    }
+
+    #[test]
+    fn reset_clears_the_lines_and_shifters_and_stops_the_drives_but_keeps_the_disks() {
+        let mut iwm = iwm_35();
+        iwm.insert525(1, disk_of(vec![true; 64]));
+        iwm.access(0x3, 0); // phase 1
+        iwm.access(0xB, 0); // drive 2
+        iwm.access(0xD, 0); // Q6
+        iwm.access(0xF, 0); // Q7
+        iwm.mode = 0x1F;
+        iwm.data = 0x55;
+        iwm.latch = 0x80;
+        iwm.drives[0].control(0x08, 0); // spindle on
+        assert!(iwm.drives[0].is_spinning());
+        iwm.reset();
+        assert_eq!(iwm.phases, [false; 4]);
+        assert!(!iwm.motor && !iwm.drive2 && !iwm.q6 && !iwm.q7);
+        assert_eq!((iwm.mode, iwm.data, iwm.latch, iwm.disk_reg), (0, 0, 0, 0));
+        assert!(!iwm.drives[0].is_spinning(), "the spindle stops");
+        assert!(iwm.drives[0].disk.is_some(), "the 3.5\" disk stays");
+        assert!(iwm.has_disk525(), "so does the 5.25\" one");
+    }
+
+    #[test]
+    fn the_strobe_acts_only_on_the_rising_edge_of_phase_3_with_3_5_inch_drives_and_the_motor_on() {
+        let outward = |iwm: &mut Iwm| iwm.drives[0].status(0x00, 0);
+        let mut iwm = iwm_35();
+        iwm.access(0x5, 0); // CA2 on: function $01 (direction outward) once strobed
+        assert!(!outward(&mut iwm), "phase 2 rising is not a strobe");
+        iwm.access(0x7, 0); // phase 3 rising
+        assert!(outward(&mut iwm), "the strobe ran function $01");
+        iwm.drives[0].control(0x00, 0);
+        iwm.access(0x7, 0); // phase 3 on again: not rising
+        assert!(!outward(&mut iwm), "no second strobe while it stays on");
+        iwm.access(0x6, 0); // phase 3 off (falling)
+        assert!(!outward(&mut iwm), "falling is not a strobe");
+        iwm.access(0x6, 0); // off again
+        assert!(!outward(&mut iwm), "off while off is not a strobe");
+        // Motor line off: nothing happens.
+        iwm.access(0x8, 0);
+        iwm.access(0x7, 0);
+        assert!(!outward(&mut iwm), "the enable line is off");
+        // 5.25" selected: the 3.5" drive is left alone.
+        iwm.access(0x9, 0);
+        iwm.access(0x6, 0);
+        iwm.disk_reg = 0;
+        iwm.access(0x7, 0);
+        assert!(!outward(&mut iwm), "5.25\" drives selected");
+    }
+
+    #[test]
+    fn the_phases_step_the_5_25_inch_head_only_with_those_drives_selected_and_the_motor_on() {
+        let mut iwm = Iwm::default();
+        iwm.access(0x3, 0); // phase 1 on, motor off
+        assert_eq!(
+            iwm.drives525[0].half_track(),
+            0,
+            "motor off: the head waits"
+        );
+        iwm.access(0x2, 0);
+        iwm.access(0x9, 0); // motor on
+        iwm.access(0x3, 0);
+        assert_eq!(iwm.drives525[0].half_track(), 1, "motor on: it steps");
+        iwm.disk_reg = 0x40; // 3.5" drives selected
+        iwm.access(0x2, 0);
+        iwm.access(0x5, 0); // phase 2 on
+        assert_eq!(
+            iwm.drives525[0].half_track(),
+            1,
+            "3.5\" drives selected: it does not"
+        );
+    }
+
+    #[test]
+    fn the_drive_select_line_chooses_which_drive_is_stepped() {
+        let mut iwm = Iwm::default();
+        iwm.access(0x9, 0);
+        iwm.access(0xB, 0); // drive 2
+        assert!(iwm.drive2);
+        iwm.access(0x3, 0);
+        assert_eq!(iwm.drives525[1].half_track(), 1);
+        assert_eq!(iwm.drives525[0].half_track(), 0);
+        iwm.access(0xA, 0); // drive 1
+        assert!(!iwm.drive2);
+    }
+
+    #[test]
+    fn the_function_is_ca1_ca0_sel_ca2() {
+        let iwm_with = |ca0: bool, ca1: bool, ca2: bool, sel: bool| {
+            Iwm {
+                phases: [ca0, ca1, ca2, true], // phase 3 (LSTRB) plays no part
+                disk_reg: u8::from(sel) << 7 | 0x40,
+                ..Iwm::default()
+            }
+            .function()
+        };
+        for bits in 0..16u8 {
+            let (ca0, ca1, ca2, sel) = (bits & 1 != 0, bits & 2 != 0, bits & 4 != 0, bits & 8 != 0);
+            let want = 8 * u8::from(ca1) + 4 * u8::from(ca0) + 2 * u8::from(sel) + u8::from(ca2);
+            assert_eq!(
+                iwm_with(ca0, ca1, ca2, sel),
+                want,
+                "ca0={ca0} ca1={ca1} ca2={ca2} sel={sel}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_second_byte_shifts_for_a_full_eight_bit_cells() {
+        let mut iwm = writing_iwm();
+        iwm.write(0xD, 1, 0);
+        iwm.write(0xD, 2, 10); // waits behind the first
+        iwm.access(0xC, 16 * 56 - 1);
+        assert_ne!(iwm.read(0) & 0x40, 0, "still shifting the second byte");
+        iwm.access(0xC, 16 * 56);
+        assert_eq!(iwm.read(0) & 0x40, 0, "ran dry exactly then");
+    }
+
+    #[test]
+    fn a_byte_still_shifting_when_write_mode_ends_goes_out_in_full() {
+        let mut iwm = Iwm::default();
+        iwm.insert525(0, disk_of(vec![false; 4000]));
+        iwm.access(0x9, 0);
+        iwm.access(0xD, 0);
+        iwm.access(0xF, 0);
+        let t = 10_000;
+        iwm.write(0xD, 0xA5, t);
+        iwm.access(0xE, t + 100); // Q7 off, well inside the byte's eight cells
+        let at = Drive525::bit_number(t) as usize;
+        let bits = iwm.drives525[0].track_bits();
+        let got = (0..8).fold(0u8, |a, i| a << 1 | u8::from(bits[at + i]));
+        assert_eq!(got, 0xA5, "the byte was laid on the track");
+        assert!(iwm.underrun || !iwm.writing, "and the shifter is idle");
+    }
+
+    #[test]
+    fn nothing_is_read_with_the_motor_off_or_a_3_5_inch_drive_not_spinning() {
+        let mut iwm = Iwm::default();
+        iwm.insert525(0, disk_of(vec![true; 4000]));
+        for k in 1..50 {
+            assert_eq!(iwm.access(0xC, k * 1_000_000) & 0x80, 0, "motor off");
+        }
+        let mut iwm = iwm_35();
+        for k in 1..50 {
+            assert_eq!(
+                iwm.access(0xC, k * 1_000_000) & 0x80,
+                0,
+                "spindle not turning"
+            );
+        }
+        iwm.drives[0].control(0x08, 0);
+        let mut got = false;
+        for k in 1..50 {
+            got |= iwm.access(0xC, k * 1_000_000) & 0x80 != 0;
+        }
+        assert!(got, "a turning spindle does give bytes");
+    }
+
+    #[test]
+    fn the_reader_shifts_exactly_the_bits_that_have_passed_and_resynchronises_after_two_turns() {
+        let len = 4000u64;
+        let run = |gap: u64| {
+            let mut iwm = Iwm::default();
+            iwm.insert525(0, disk_of(vec![true; len as usize]));
+            iwm.access(0x9, 0); // motor on
+            let now = 1_000_000_000;
+            let at = Drive525::bit_number(now);
+            iwm.read_bit = at - gap;
+            iwm.shift = 0;
+            iwm.latch = 0;
+            (iwm.access(0xC, now), iwm, at)
+        };
+        // Eight bits of ones: a byte of $FF, nothing left over, and the reader is up to date.
+        let (v, iwm, at) = run(8);
+        assert_eq!(v, 0xFF);
+        assert_eq!((iwm.shift, iwm.read_bit), (0, at), "no ninth bit");
+        // One turn behind: all of it is shifted through, so a byte is ready.
+        assert_eq!(
+            run(len + 10).0,
+            0xFF,
+            "not so far behind that it just resynchronises"
+        );
+        // Exactly two turns behind still counts as shifting; more than that resynchronises.
+        assert_eq!(run(2 * len).0, 0xFF);
+        let (v, iwm, at) = run(2 * len + 1);
+        assert_eq!(
+            (v, iwm.shift, iwm.read_bit),
+            (0, 0, at),
+            "resynchronised, nothing read"
+        );
+    }
+
+    #[test]
+    fn the_sense_line_in_the_start_up_probe_is_high_with_a_disk_in() {
+        let mut iwm = Iwm::default();
+        iwm.insert525(0, disk_of(vec![false; 400]));
+        iwm.access(0x3, 0); // phase 1 on
+        iwm.access(0x7, 0); // phase 3 on: the probe pattern
+        assert_eq!(iwm.phases, [false, true, false, true]);
+        let status = iwm.access(0xD, 0);
+        assert_ne!(status & 0x80, 0, "a writable disk in the drive");
+        iwm.drives525[0].disk = None;
+        assert_ne!(iwm.read(0) & 0x80, 0, "an empty drive reads as protected");
+    }
+
+    #[test]
+    fn writes_go_to_the_mode_or_data_register_only_with_both_q6_and_q7_set() {
+        let mut iwm = Iwm::default();
+        iwm.write(0xF, 0x0F, 0); // Q7 only
+        assert_eq!(iwm.mode, 0, "Q6 clear");
+        iwm.access(0xE, 0);
+        iwm.write(0xD, 0x0F, 0); // Q6 only
+        assert_eq!(iwm.mode, 0, "Q7 clear");
+        iwm.write(0xF, 0x0F, 0); // both
+        assert_eq!(iwm.mode, 0x0F);
+    }
+
+    #[test]
+    fn the_accessors_report_disks_and_unflushed_changes() {
+        let mut iwm = Iwm::default();
+        assert!(!iwm.has_disk525() && !iwm.has_disk35() && !iwm.has_changes());
+        iwm.insert525(0, disk_of(vec![false; 400]));
+        assert!(iwm.has_disk525() && !iwm.has_disk35() && !iwm.has_changes());
+        assert!(iwm.insert35(1, vec![0; 409_600]));
+        assert!(iwm.has_disk35());
+    }
 }
