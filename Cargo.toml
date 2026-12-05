@@ -1,6 +1,6 @@
 [package]
 name = "apple2gs-rs"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 rust-version = "1.85"
 description = "A cycle-accurate Apple IIGS emulator in Rust, built on the m65c816 CPU crate"
