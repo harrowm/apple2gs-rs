@@ -374,6 +374,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_revolution_holds_the_bit_cells_of_one_rotation_at_that_zones_speed() {
+        // 500 kbit/s over 60/rpm seconds: 76142 cells at 394 rpm down to 50847 at 590 rpm.
+        assert_eq!(bits_per_revolution(0), 76_142);
+        assert_eq!(bits_per_revolution(16), 69_930);
+        assert_eq!(bits_per_revolution(79), 50_847);
+    }
+
+    #[test]
     fn the_translate_table_is_valid() {
         for w in GCR.windows(2) {
             assert!(w[0] < w[1], "ascending, so all distinct");
