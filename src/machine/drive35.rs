@@ -211,7 +211,8 @@ impl Drive35 {
             0x0E => {
                 // 60 tachometer pulses per revolution: the level flips every 1/120 revolution.
                 let half_pulse = (self.revolution_ticks() / 120).max(1);
-                self.spinning && (now.saturating_sub(self.spin_start) / half_pulse) % 2 == 0
+                self.spinning
+                    && (now.saturating_sub(self.spin_start) / half_pulse).is_multiple_of(2)
             }
             // Drive installed: low means a drive is connected.
             0x0F => false,

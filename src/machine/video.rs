@@ -216,7 +216,7 @@ impl Hw {
         } else {
             target.checked_sub(1)
         };
-        let flash = (now / (super::clock::MASTER_HZ as u64 / 2)) % 2 == 0;
+        let flash = (now / (super::clock::MASTER_HZ as u64 / 2)).is_multiple_of(2);
         let mode = self.video_mode();
         while ready.is_some_and(|last| r.apple_next <= last) {
             let frame_line = r.apple_next % LINES_PER_FRAME;

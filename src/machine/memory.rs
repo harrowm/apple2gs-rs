@@ -121,7 +121,7 @@ impl Hw {
             0x40000 => 4,
             n => return Err(RomError::BadRomSize(n)),
         };
-        if !(256..=8192).contains(&ram_kb) || ram_kb % 64 != 0 {
+        if !(256..=8192).contains(&ram_kb) || !ram_kb.is_multiple_of(64) {
             return Err(RomError::BadRamSize(ram_kb));
         }
         let mut hw = Hw {
@@ -181,7 +181,7 @@ impl Hw {
     /// Change the fast RAM size and clear all RAM, as a power cycle with a different memory card
     /// would. The size must be a multiple of 64 KB between 256 KB and 8 MB.
     pub fn resize_ram(&mut self, ram_kb: usize) -> Result<(), RomError> {
-        if !(256..=8192).contains(&ram_kb) || ram_kb % 64 != 0 {
+        if !(256..=8192).contains(&ram_kb) || !ram_kb.is_multiple_of(64) {
             return Err(RomError::BadRamSize(ram_kb));
         }
         self.fast_ram.clear();

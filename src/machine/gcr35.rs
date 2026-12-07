@@ -333,19 +333,18 @@ pub fn decode_track(bits: &[bool], sides: u8, track: u8, side: u8) -> Vec<FoundS
         let values: Option<Vec<u8>> = bytes
             .get(j + 3..j + 3 + 1 + 703)
             .and_then(|f| f.iter().map(|&b| gcr_value(b)).collect());
-        if let Some(values) = values {
-            if values[0] == v[1] {
-                if let Some(data) = decode_data(&values[1..]) {
-                    if !found.iter().any(|f| f.sector == v[1]) {
-                        found.push(FoundSector {
-                            sector: v[1],
-                            data: data[TAG_BYTES..].to_vec(),
-                        });
-                    }
-                    i = j + 4;
-                    continue;
-                }
+        if let Some(values) = values
+            && values[0] == v[1]
+            && let Some(data) = decode_data(&values[1..])
+        {
+            if !found.iter().any(|f| f.sector == v[1]) {
+                found.push(FoundSector {
+                    sector: v[1],
+                    data: data[TAG_BYTES..].to_vec(),
+                });
             }
+            i = j + 4;
+            continue;
         }
         i += 1;
     }
@@ -359,11 +358,11 @@ pub fn apply_track(image: &mut [u8], sides: u8, track: u8, side: u8, bits: &[boo
     let mut changed = Vec::new();
     for f in decode_track(bits, sides, track, side) {
         let block = first + usize::from(f.sector);
-        if let Some(dest) = image.get_mut(block * 512..block * 512 + 512) {
-            if dest != f.data.as_slice() {
-                dest.copy_from_slice(&f.data);
-                changed.push(block);
-            }
+        if let Some(dest) = image.get_mut(block * 512..block * 512 + 512)
+            && dest != f.data.as_slice()
+        {
+            dest.copy_from_slice(&f.data);
+            changed.push(block);
         }
     }
     changed

@@ -258,13 +258,13 @@ impl Adb {
             0x0F => self.key_down(params[0] & 0x7F),
             _ => {}
         }
-        if let Some((_, answer)) = command_shape(cmd) {
-            if !answer.is_empty() {
-                if self.responses.is_empty() {
-                    self.ready_at = self.now + FIRST_BYTE_DELAY;
-                }
-                self.responses.extend(answer.iter().copied());
+        if let Some((_, answer)) = command_shape(cmd)
+            && !answer.is_empty()
+        {
+            if self.responses.is_empty() {
+                self.ready_at = self.now + FIRST_BYTE_DELAY;
             }
+            self.responses.extend(answer.iter().copied());
         }
     }
 

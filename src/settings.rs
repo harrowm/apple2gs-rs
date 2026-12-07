@@ -77,7 +77,7 @@ impl Settings {
 
     /// Values a hand-edited file could get wrong are pulled back into range.
     fn sanitised(mut self) -> Settings {
-        let valid_ram = (256..=8192).contains(&self.ram_kb) && self.ram_kb % 64 == 0;
+        let valid_ram = (256..=8192).contains(&self.ram_kb) && self.ram_kb.is_multiple_of(64);
         if !valid_ram {
             self.ram_kb = Settings::default().ram_kb;
         }

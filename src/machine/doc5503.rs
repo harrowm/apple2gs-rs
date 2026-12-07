@@ -395,7 +395,7 @@ impl Doc {
                 Mode::FreeRun => self.interrupt(n),
                 Mode::OneShot | Mode::Swap => self.halt(n, ram),
                 Mode::SyncAm => {
-                    if n % 2 == 0 {
+                    if n.is_multiple_of(2) {
                         // Sync: the even oscillator restarts its odd partner.
                         self.osc[n].acc = 0;
                         self.osc[n + 1].acc = 0;

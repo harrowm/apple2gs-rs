@@ -129,7 +129,7 @@ impl CharRom {
             ascii: [[0; 8]; 128],
             mouse: [[0; 8]; 32],
         };
-        for (i, glyph) in bytes.chunks_exact(8).enumerate() {
+        for (i, glyph) in bytes.as_chunks::<8>().0.iter().enumerate() {
             let rows = if i < 128 {
                 &mut rom.ascii[i]
             } else {

@@ -62,7 +62,7 @@ exclude_re = [
     'gcr35\.rs:(169:28|170:29): replace / with \* in build_track',
     # gcr35.rs decode_track: a header ending exactly at the end of the stream has no room for a data field, so `<=`
     # finds no sector either; and `i = j - 4` still moves forward and the duplicate check keeps the result the same.
-    'gcr35\.rs:(308:17: replace < with <=|345:27: replace \+ with -) in decode_track',
+    'gcr35\.rs:(308:17: replace < with <=|346:15: replace \+ with -) in decode_track',
     # io.rs: a status read is `flag | low`, with `low` masked to seven bits, so | and ^ agree.
     'io\.rs:(19|2\d|3[0-5]):\d+: replace \| with \^ in Hw::io_read',
     # io.rs: `(reg - 0x64) & 3` and `(reg + 0x64) & 3` are the same axis (0x64 is a multiple of 4).
@@ -78,7 +78,7 @@ exclude_re = [
     'switches\.rs:(7[4-9]|80):13: replace \| with \^ in Switches::state_register',
     # adb.rs: the strobe flag and a 7-bit code, the two bytes of a mouse pair, a micro address's two bytes and
     # the three disjoint enable bits are joined with `|` where `^` gives the same value.
-    'adb\.rs:(120:48|170:37|171:37|248:61|292:54|292:76): replace \| with \^ in Adb::',
+    'adb\.rs:(120:48|170:37|171:37|248:61|291:54|291:76): replace \| with \^ in Adb::',
     # ntsc.rs yiq_to_rgb: three channels of at most eight bits shifted to different bytes, so `|` and `^` agree.
     'ntsc\.rs:62:(16|28): replace \| with \^ in yiq_to_rgb',
     # sound.rs write: the address pointer's two bytes are disjoint, so `|` and `^` agree.

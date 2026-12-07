@@ -59,14 +59,14 @@ impl Channel {
     }
 
     fn advance(&mut self, now: u64) {
-        if let Some((done, byte)) = self.tx_pending {
-            if now >= done {
-                self.tx_pending = None;
-                // Local loopback feeds the transmitter's output to the receiver.
-                if self.wr[14] & 0x10 != 0 && self.wr[3] & 1 != 0 && self.rx.len() < 3 {
-                    let bits = [0x1F, 0x7F, 0x3F, 0xFF][usize::from(self.wr[3] >> 6)];
-                    self.rx.push_back(byte & bits);
-                }
+        if let Some((done, byte)) = self.tx_pending
+            && now >= done
+        {
+            self.tx_pending = None;
+            // Local loopback feeds the transmitter's output to the receiver.
+            if self.wr[14] & 0x10 != 0 && self.wr[3] & 1 != 0 && self.rx.len() < 3 {
+                let bits = [0x1F, 0x7F, 0x3F, 0xFF][usize::from(self.wr[3] >> 6)];
+                self.rx.push_back(byte & bits);
             }
         }
         if self.wr[14] & 1 == 0 {

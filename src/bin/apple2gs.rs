@@ -556,10 +556,10 @@ impl App {
         egui::Window::new("Memory").open(&mut open).show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.label("Address (hex)");
-                if ui.text_edit_singleline(&mut self.mem_text).lost_focus() {
-                    if let Some(a) = parse_hex(&self.mem_text) {
-                        self.mem_addr = a & 0xFF_FFF0;
-                    }
+                if ui.text_edit_singleline(&mut self.mem_text).lost_focus()
+                    && let Some(a) = parse_hex(&self.mem_text)
+                {
+                    self.mem_addr = a & 0xFF_FFF0;
                 }
             });
             for row in 0..16u32 {
@@ -587,10 +587,10 @@ impl App {
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.text_edit_singleline(&mut self.bp_text);
-                    if ui.button("Add").clicked() {
-                        if let Some(a) = parse_hex(&self.bp_text) {
-                            self.breakpoints.insert(a & 0xFF_FFFF);
-                        }
+                    if ui.button("Add").clicked()
+                        && let Some(a) = parse_hex(&self.bp_text)
+                    {
+                        self.breakpoints.insert(a & 0xFF_FFFF);
                     }
                 });
                 let mut remove = None;
@@ -868,7 +868,10 @@ impl eframe::App for App {
                 .extend(pairs.iter().flat_map(|&(l, r)| [l * gain, r * gain]));
         }
 
-        let frame = self.gs.hw.render_frame(self.frames / 30 % 2 == 0);
+        let frame = self
+            .gs
+            .hw
+            .render_frame((self.frames / 30).is_multiple_of(2));
         let mut rgba = Vec::with_capacity(frame.pixels.len() * 4);
         for p in &frame.pixels {
             rgba.extend_from_slice(&[(p >> 16) as u8, (p >> 8) as u8, *p as u8, 255]);
@@ -1012,16 +1015,16 @@ fn main() -> eframe::Result<()> {
         gs.hw.rtc.load_bram(&saved);
     }
     // An optional character generator beside the ROM (see examples/charrom_from_dealer_disk.rs).
-    if let Ok(bytes) = std::fs::read(rom_path.with_file_name("charrom.bin")) {
-        if !gs.hw.set_chargen(&bytes) {
-            eprintln!("apple2gs: charrom.bin is not 1280 bytes; using the built-in font");
-        }
+    if let Ok(bytes) = std::fs::read(rom_path.with_file_name("charrom.bin"))
+        && !gs.hw.set_chargen(&bytes)
+    {
+        eprintln!("apple2gs: charrom.bin is not 1280 bytes; using the built-in font");
     }
     // An optional dump of the ADB microcontroller's ROM (4096 bytes from $1000, or 3072 from $1400).
-    if let Ok(bytes) = std::fs::read(rom_path.with_file_name("adbrom.bin")) {
-        if !gs.hw.adb.load_micro_rom(&bytes) {
-            eprintln!("apple2gs: adbrom.bin is not 4096 or 3072 bytes; ignoring it");
-        }
+    if let Ok(bytes) = std::fs::read(rom_path.with_file_name("adbrom.bin"))
+        && !gs.hw.adb.load_micro_rom(&bytes)
+    {
+        eprintln!("apple2gs: adbrom.bin is not 4096 or 3072 bytes; ignoring it");
     }
     let mut floppy_name = None;
     let mut floppy525_names: [Option<String>; 2] = [None, None];
