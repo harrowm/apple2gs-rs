@@ -265,3 +265,8 @@ four-channel 4soniq is not modelled. The window always opens a two-channel devic
 when the option is off. Each side keeps the per-oscillator loudness of the mono mix (a voice that is hard left is as
 loud as it was in mono), and the mono mix is exactly left plus right. The Gate uses channels 0 and 1: stereo images
 measured against its MP3 (left/right balance, left-right correlation 0.53 against 0.49).
+
+D32: The minimum Rust version is 1.96 (`rust-version` in `Cargo.toml`, from 0.6.2). The library alone (`--no-default-features`) builds on
+1.85, the minimum for the 2024 edition, but the default build includes the window, and `egui` 0.38 needs 1.95 and one of its
+transitive crates (`parlance` 0.1.2) needs 1.96, so a lower number made `cargo install` fail on 1.85-1.95 with a less clear
+message. 0.6.1 was released with 1.85 and is otherwise identical.
