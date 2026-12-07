@@ -1,5 +1,9 @@
 # Apple IIGS Emulator in Rust: Plan
 
+> **Status (2026-12-08):** this is the original plan and is kept for the reasoning. The milestones below are done and
+> released (0.6.3). What is current: `CLAUDE.md` (state, working agreements, release steps), `docs/todo.md` (open work),
+> `docs/decisions.md`, `docs/verify.md` and the README's compatibility table.
+
 A pure-Rust Apple IIGS emulator. Its second job is to be a **testbed for the `m65c816` crate**
 (https://github.com/harrowm/m65c816, on crates.io): the IIGS is the real machine that crate's
 `W65C816` variant was named for, and it exercises things the SNES test host in m65c816 does not
