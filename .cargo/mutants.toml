@@ -79,4 +79,8 @@ exclude_re = [
     # adb.rs: the strobe flag and a 7-bit code, the two bytes of a mouse pair, a micro address's two bytes and
     # the three disjoint enable bits are joined with `|` where `^` gives the same value.
     'adb\.rs:(120:48|170:37|171:37|248:61|292:54|292:76): replace \| with \^ in Adb::',
+    # ntsc.rs yiq_to_rgb: three channels of at most eight bits shifted to different bytes, so `|` and `^` agree.
+    'ntsc\.rs:62:(16|28): replace \| with \^ in yiq_to_rgb',
+    # sound.rs write: the address pointer's two bytes are disjoint, so `|` and `^` agree.
+    'sound\.rs:12[67]:55: replace \| with \^ in Sound::write',
 ]

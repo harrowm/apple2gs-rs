@@ -229,4 +229,45 @@ mod tests {
             "and the DC level then decays"
         );
     }
+
+    /// A speaker click and nothing else is a steady level, so the DC-removing high-pass shows through
+    /// as a slow exponential decay: each sample is 0.9995 of the one before.
+    #[test]
+    fn the_high_pass_decays_a_steady_level_by_0_9995_a_sample() {
+        let mut s = Sound::default();
+        s.toggle_speaker(0);
+        s.advance(60_000);
+        let out = s.take_samples();
+        assert!(out.len() > 150, "{} samples", out.len());
+        for w in out[20..120].windows(2) {
+            assert!(w[0] > 0.0 && w[1] > 0.0, "positive and slowly falling");
+            let ratio = w[1] / w[0];
+            assert!((ratio - 0.9995).abs() < 1e-4, "ratio {ratio}");
+        }
+        let mut s = Sound::default();
+        s.toggle_speaker(0);
+        s.advance(60_000);
+        let pairs = s.take_stereo();
+        assert!(pairs.len() > 150);
+        for w in pairs[20..120].windows(2) {
+            for (a, b) in [(w[0].0, w[1].0), (w[0].1, w[1].1)] {
+                assert!(a > 0.0 && b > 0.0);
+                assert!((b / a - 0.9995).abs() < 1e-4, "ratio {}", b / a);
+            }
+        }
+    }
+
+    #[test]
+    fn the_speaker_alternates_between_high_and_low() {
+        let mut s = Sound::default();
+        s.toggle_speaker(100);
+        s.advance(200);
+        assert_eq!(s.doc.speaker, 0.25);
+        s.toggle_speaker(300);
+        s.advance(400);
+        assert_eq!(s.doc.speaker, -0.25);
+        s.toggle_speaker(500);
+        s.advance(600);
+        assert_eq!(s.doc.speaker, 0.25);
+    }
 }

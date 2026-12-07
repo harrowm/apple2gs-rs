@@ -106,4 +106,46 @@ mod tests {
         );
         assert!(r.abs_diff(g) < 4 && g.abs_diff(b) < 4, "{r} {g} {b}");
     }
+
+    fn channels(rgb: u32) -> [i32; 3] {
+        [
+            (rgb >> 16 & 255) as i32,
+            (rgb >> 8 & 255) as i32,
+            (rgb & 255) as i32,
+        ]
+    }
+
+    fn assert_close(got: u32, want: [i32; 3]) {
+        let got = channels(got);
+        assert!(
+            got.iter().zip(want).all(|(g, w)| (g - w).abs() <= 1),
+            "{got:?} is not within one of {want:?}"
+        );
+    }
+
+    #[test]
+    fn the_yiq_matrix_gives_the_standard_rgb() {
+        // Worked by hand from the NTSC matrix, including negative I and Q.
+        assert_close(yiq_to_rgb(0.5, 0.1, 0.1), [168, 104, 143]);
+        assert_close(yiq_to_rgb(0.5, -0.1, 0.2), [135, 101, 243]);
+        assert_close(yiq_to_rgb(0.3, 0.2, -0.15), [102, 87, 0]);
+        assert_close(yiq_to_rgb(0.8, -0.2, -0.1), [139, 234, 217]);
+        assert_eq!(yiq_to_rgb(1.0, 0.0, 0.0), 0xFFFFFF);
+        assert_eq!(yiq_to_rgb(0.0, 0.0, 0.0), 0);
+        // Red sits in the top byte, blue in the bottom.
+        assert!(yiq_to_rgb(0.5, 0.4, 0.0) >> 16 > 200);
+    }
+
+    #[test]
+    fn the_decoder_gives_the_colours_worked_out_from_the_subcarrier_sums() {
+        let pair = dots_from(|n| n % 4 < 2);
+        assert_close(decode_line_with(&pair, 0.4, 0.9)[100], [251, 17, 255]);
+        assert_close(decode_line_with(&pair, 0.0, 1.0)[100], [255, 10, 204]);
+        let single = dots_from(|n| n % 4 == 1);
+        assert_close(decode_line_with(&single, 1.0, 0.5)[100], [3, 81, 134]);
+        assert_close(decode_line_with(&single, 1.0, 0.5)[103], [3, 81, 134]);
+        // No saturation: the same brightness, no colour.
+        let grey = channels(decode_line_with(&pair, 0.4, 0.0)[100]);
+        assert!(grey.iter().all(|&c| (c - 128).abs() <= 1), "{grey:?}");
+    }
 }
