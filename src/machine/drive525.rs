@@ -224,4 +224,18 @@ mod tests {
         d.write_byte(100 * BIT_TICKS_X1000 / 1000 + 1, 0x00);
         assert!(d.track_bits()[100..108].iter().all(|&b| !b));
     }
+
+    #[test]
+    fn a_write_marks_the_track_under_the_head_as_changed() {
+        let mut d = Drive525::default();
+        for p in [1, 2, 3, 0, 1, 2] {
+            d.set_phases(&phases(p));
+        }
+        assert_eq!(d.half_track(), 6);
+        let mut disk = flat_disk(vec![false; 400], true);
+        disk.quarter[6] = Some(0);
+        d.insert(disk);
+        d.write_byte(0, 0xFF);
+        assert_eq!(d.dirty, Some((0, 3)), "half-track 6 is track 3");
+    }
 }

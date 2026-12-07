@@ -130,4 +130,37 @@ mod tests {
         );
         assert_eq!(lines[1].addr, 0x202);
     }
+
+    #[test]
+    fn run_until_stops_when_the_time_is_up_and_not_before() {
+        let mut gs = gs_with_program(&[0xEA; 32]);
+        gs.run_ticks(2_000); // so the clock is well away from zero
+        let start = gs.hw.time;
+        assert_eq!(gs.run_until(5_000, &BTreeSet::new()), Stop::Time);
+        let elapsed = gs.hw.time - start;
+        assert!((5_000..5_200).contains(&elapsed), "{elapsed} ticks");
+        // Exactly one instruction's worth of time runs exactly one instruction.
+        let mut gs = gs_with_program(&[0xEA; 32]);
+        gs.step(); // the reset
+        let (t0, pc0) = (gs.hw.time, gs.cpu.regs.pc);
+        gs.step();
+        let one = gs.hw.time - t0;
+        let mut gs = gs_with_program(&[0xEA; 32]);
+        gs.step();
+        gs.run_until(one, &BTreeSet::new());
+        assert_eq!(gs.cpu.regs.pc, pc0 + 1);
+    }
+
+    #[test]
+    fn rep_and_sep_change_only_the_widths_they_name() {
+        // SEP #$30; LDA #1; LDX #2; REP #$20; LDA #$1234; LDX #2; REP #$10; LDX #$1234; SEP #$10; LDX #2
+        let program = [
+            0xE2, 0x30, 0xA9, 0x01, 0xA2, 0x02, 0xC2, 0x20, 0xA9, 0x34, 0x12, 0xA2, 0x02, 0xC2,
+            0x10, 0xA2, 0x34, 0x12, 0xE2, 0x10, 0xA2, 0x02,
+        ];
+        let gs = gs_with_program(&program);
+        let lines = gs.disassemble(0x200, 10);
+        let lens: Vec<usize> = lines.iter().map(|l| l.bytes.len()).collect();
+        assert_eq!(lens, [2, 2, 2, 2, 3, 2, 2, 3, 2, 2], "{lines:?}");
+    }
 }

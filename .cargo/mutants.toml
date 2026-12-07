@@ -64,12 +64,12 @@ exclude_re = [
     # finds no sector either; and `i = j - 4` still moves forward and the duplicate check keeps the result the same.
     'gcr35\.rs:(308:17: replace < with <=|345:27: replace \+ with -) in decode_track',
     # io.rs: a status read is `flag | low`, with `low` masked to seven bits, so | and ^ agree.
-    'io\.rs:(19|2\d|3[0-3]):\d+: replace \| with \^ in Hw::io_read',
+    'io\.rs:(19|2\d|3[0-5]):\d+: replace \| with \^ in Hw::io_read',
     # io.rs: `(reg - 0x64) & 3` and `(reg + 0x64) & 3` are the same axis (0x64 is a multiple of 4).
-    'io\.rs:84:66: replace - with \+ in Hw::io_read',
+    'io\.rs:89:66: replace - with \+ in Hw::io_read',
     # io.rs: the two VGC enable bits (0x02, 0x04) and the vertical-count bit 7 never overlap what they join.
-    'io\.rs:153:60: replace \| with \^ in Hw::io_write',
-    'io\.rs:221:50: replace \| with \^ in Hw::horizontal_counter',
+    'io\.rs:163:60: replace \| with \^ in Hw::io_write',
+    'io\.rs:232:50: replace \| with \^ in Hw::horizontal_counter',
     # mod.rs disk_call: the return address's two bytes are disjoint bit fields, so `|` and `^` agree.
     'mod\.rs:345:13: replace \| with \^ in Gs::disk_call',
     # mod.rs disk_call: everything on line 351 is the --disk-trace line printed to stderr.
@@ -83,4 +83,22 @@ exclude_re = [
     'ntsc\.rs:62:(16|28): replace \| with \^ in yiq_to_rgb',
     # sound.rs write: the address pointer's two bytes are disjoint, so `|` and `^` agree.
     'sound\.rs:12[67]:55: replace \| with \^ in Sound::write',
+    # rtc.rs: advance with no whole second adds nothing, so `> 0` and `>= 0` agree; the command's register
+    # numbers, a BRAM address's two parts and a seconds byte are disjoint bit fields.
+    'rtc\.rs:93:18: replace > with >= in Rtc::advance',
+    'rtc\.rs:(110:38|141:43|191:66): replace \| with \^ in Rtc::',
+    # debug.rs disassemble: the bank and the 16-bit offset are disjoint.
+    'debug\.rs:70:33: replace \| with \^ in disassemble',
+    # drive525.rs: `half_track % 4` and `half_track + 4` pick the same phase, as the index is taken mod 4 again.
+    'drive525\.rs:51:48: replace % with \+ in Drive525::set_phases',
+    # doc5503.rs: a frequency's two bytes, a table address's bank, base and offset (the base is masked clear of
+    # the offset bits), the size register (bit 7 is never stored), the enable register (bits 1-5) and an
+    # interrupt number (5 bits shifted left once) are all disjoint bit fields.
+    'doc5503\.rs:(72:38|95:14|95:21|207:49|209:33|252:22|260:22): replace \| with \^ in ',
+    # doc5503.rs write: the read-only arm and the default arm both do nothing.
+    'doc5503\.rs:222:13: delete match arm 0x60',
+    # doc5503.rs settle: at `t == seg_start` the span is zero, so `>` and `>=` add the same nothing.
+    'doc5503\.rs:307:14: replace > with >= in Doc::settle',
+    # memory.rs: a speed byte's two flags, a ROM index's bank and offset, and a RAM index's bank bit and offset.
+    'memory\.rs:(169:42|226:58|243:38|504:56): replace \| with \^ in Hw::',
 ]

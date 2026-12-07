@@ -734,4 +734,12 @@ mod tests {
         assert_eq!(apply_track(&mut copy, 2, 5, 1, &bits), vec![block]);
         assert_eq!(copy, edited);
     }
+
+    #[test]
+    fn the_checksum_adder_passes_its_carry_on() {
+        assert_eq!(add_with_carry(0x10, 0x20, 0), (0x30, 0));
+        assert_eq!(add_with_carry(0xFF, 0x01, 0), (0x00, 1));
+        assert_eq!(add_with_carry(0xFF, 0xFF, 1), (0xFF, 1));
+        assert_eq!(add_with_carry(0x80, 0x7F, 1), (0x00, 1));
+    }
 }

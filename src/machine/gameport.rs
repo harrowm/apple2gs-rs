@@ -89,4 +89,17 @@ mod tests {
         assert_eq!(busy_until(&g, 0), busy_until(&centred, 0));
         assert_eq!(busy_until(&g, 3), busy_until(&centred, 3));
     }
+
+    #[test]
+    fn a_timer_ends_at_exactly_its_length() {
+        // Axis 0 at 0: 24 microseconds, 343 ticks of the 14.3 MHz clock.
+        let mut g = GamePort {
+            connected: true,
+            axes: [0, 0, 0, 0],
+            ..GamePort::default()
+        };
+        g.trigger(1000);
+        assert!(g.axis_busy(0, 1000 + 342));
+        assert!(!g.axis_busy(0, 1000 + 343));
+    }
 }

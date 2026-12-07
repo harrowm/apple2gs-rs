@@ -269,4 +269,18 @@ mod tests {
         assert!(a.load_state(&state).is_err());
         assert_eq!(a.hw.time, t, "an unchanged machine");
     }
+
+    /// The ROM checksum is part of the snapshot format, so it is pinned to known values: a rotate-left-5
+    /// and XOR over the image, starting from its length.
+    #[test]
+    fn the_rom_checksum_is_the_rotate_and_xor_of_the_image() {
+        let gs = machine();
+        assert_eq!(rom_check(&gs.hw), 0x0004_0800);
+        let mut rom = vec![0u8; 0x40000];
+        rom[0] = 0xAB;
+        rom[1] = 0x0F;
+        rom[5] = 0x81;
+        let gs = Gs::new(rom, 1024).unwrap();
+        assert_eq!(rom_check(&gs.hw), 0x5BC4_0201);
+    }
 }

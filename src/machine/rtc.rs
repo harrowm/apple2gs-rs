@@ -369,4 +369,64 @@ mod tests {
         rtc.advance(second * 11 + 5);
         assert_eq!(rtc.seconds, 11, "ten more whole seconds");
     }
+
+    #[test]
+    fn several_seconds_at_once_advance_the_counter_and_the_mark_together() {
+        let mut rtc = Rtc::default();
+        let second = super::super::clock::MASTER_HZ as u64;
+        rtc.advance(3 * second + 10);
+        assert_eq!(rtc.seconds, 3);
+        rtc.advance(3 * second + 20);
+        assert_eq!(
+            rtc.seconds, 3,
+            "the same three seconds are not counted twice"
+        );
+        rtc.advance(4 * second + 5);
+        assert_eq!(rtc.seconds, 4);
+    }
+
+    #[test]
+    fn either_the_command_or_the_control_register_can_ask_for_a_read() {
+        // The command says read; the control register says write.
+        let mut rtc = Rtc {
+            seconds: 0x0000_0042,
+            ..Rtc::default()
+        };
+        let mut d = 0x80;
+        rtc.transfer(&mut d, false, false);
+        let mut d = 0;
+        rtc.transfer(&mut d, false, true);
+        assert_eq!(d, 0x42);
+        // The command says write; the control register says read.
+        let mut d = 0x00;
+        rtc.transfer(&mut d, false, false);
+        let mut d = 0;
+        rtc.transfer(&mut d, true, true);
+        assert_eq!(d, 0x42);
+        assert_eq!(rtc.seconds, 0x42, "and nothing was written");
+    }
+
+    #[test]
+    fn writing_one_seconds_byte_replaces_only_that_byte() {
+        for n in 0..4u32 {
+            let mut rtc = Rtc {
+                seconds: 0xFFFF_FFFF,
+                ..Rtc::default()
+            };
+            let mut d = (n as u8) << 2;
+            rtc.transfer(&mut d, false, false);
+            d = 0x00;
+            rtc.transfer(&mut d, false, true);
+            assert_eq!(rtc.seconds, !(0xFFu32 << (8 * n)), "byte {n}");
+        }
+        let mut rtc = Rtc {
+            seconds: 0xA1B2_C3D4,
+            ..Rtc::default()
+        };
+        let mut d = 1 << 2;
+        rtc.transfer(&mut d, false, false);
+        d = 0x77;
+        rtc.transfer(&mut d, false, true);
+        assert_eq!(rtc.seconds, 0xA1B2_77D4);
+    }
 }
