@@ -26,3 +26,29 @@ print SKIPPED; `REQUIRE_TEST_DATA=1` makes them fail.
 - End commits with `Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>`; write messages with `git commit -F file`.
 - Document decisions in `docs/decisions.md`; tag unverified facts *(verify)* and list them in `docs/verify.md`.
 - Module doc comment on every file saying what hardware it models. Readability over cleverness.
+
+## Where things stand (2026-12-08)
+Released: 0.6.3 on GitHub and crates.io (`main` = tag v0.6.3). Clean tree, nothing unpushed, nothing running.
+What is open is in `docs/todo.md`; README rows marked TBC are the compatibility work (tell the owner what you tried).
+
+## How the owner likes to work
+- **Push, tag, release and workflow dispatches only when asked**, and each batch needs its own go-ahead ("push" once does
+  not cover the next push). Do the local steps (commit, tests) without asking.
+- **Report what you saw, not what you hope.** Say what you ran and what you could not run (the window cannot be driven
+  from here, so GUI changes are "builds and passes tests; please try it").
+- **Do not pipe a gate command through `tail`**: it hides the exit status. Check each step.
+- Mutation testing: new code gets tests; a mutant is excluded only when provably equivalent (disjoint bit fields joined with
+  `|`, a boundary that adds nothing, a match arm that falls to the same default), with the reason in the toml.
+
+## Releasing (what worked)
+1. Gate: `cargo fmt --all --check`, `cargo clippy --all-targets -- -D warnings`, `REQUIRE_TEST_DATA=1 cargo test`,
+   `./scripts/check_coverage.sh` (TOTAL 98.4%).
+2. Bump `version` in `Cargo.toml`, `cargo build` (updates the lock), commit, `cargo publish --dry-run`.
+3. `git fetch; git merge origin/main` (a bot pushes badge commits), push, wait for CI green.
+4. `git tag vX.Y.Z; git push origin vX.Y.Z`. The Release workflow builds 5 archives and publishes the GitHub release.
+   If the macOS arm64 job reports "not acquired by Runner", it is GitHub capacity: `gh run rerun <id> --failed`.
+5. Only when the release is complete: `cargo publish` (tree must be clean: move a stray `mutants.out*` dir out of it).
+- `rust-version` is 1.96 (D32); a newer MSRV enables new clippy lints, so run clippy after changing it.
+- Scratch work goes in the session scratchpad, not the repo; `examples/zz_*.rs` are throwaway and must not be committed
+  (clippy fails on them).
+

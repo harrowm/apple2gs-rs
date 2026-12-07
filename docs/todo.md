@@ -24,8 +24,13 @@ unverified facts in `verify.md`, test results in `compat.md` and the README tabl
   + Control + Reset); SynthLAB, NoiseTracker and SoundSmith; The Gate; Rastan, Out of This World and Task Force.
 
 ## Quality
-- Mutation testing: triage the missed mutants from the sharded run, file by file, with ROM-less tests or by excluding
-  equivalent mutants in `.cargo/mutants.toml`. Done: `io.rs`. In progress: `memory.rs`, `doc5503.rs`. Waiting: `iwm.rs`,
-  `gcr35.rs`, `smartport.rs`, `interrupts.rs`, `settings.rs`, `scc.rs`, `gcr525.rs`, `mod.rs`, `drive35.rs`,
-  `switches.rs`, `adb.rs`, `ntsc.rs`, `sound.rs`, `debug.rs`, `rtc.rs`. Shard 2 of the full run was killed twice
-  by the runner; a mutant that allocates tens of GB (`gcr35.rs:43`) is the suspect and is now excluded.
+- **Mutation testing: triage finished.** The last full run on GitHub (2026-12-07, run 47835076019) had 0 missed of about 2,700
+  mutants. Equivalent mutants are excluded, with a reason each, in `.cargo/mutants.toml`; the ones tied to line numbers go
+  stale when code above them moves (check `gcr35.rs:346:15` and `adb.rs:291` first). Do not dispatch the workflow again until
+  there is a good deal of new code to test (the owner's call, 2026-12-07). Run one file locally with
+  `cargo mutants -f src/machine/<file>.rs -j 2`; a full local run is about an hour, so use GitHub for that.
+- The minimum Rust version is 1.96 (D32) because of the window's dependencies; the library alone builds on 1.85.
+
+## Mouse
+- **Automatic capture: done** (D33), checked on macOS only. To check on Windows and Linux. Possible follow-up if the offset
+  between the host and emulated pointers annoys: realign the emulated pointer on entry (needs one count = one pixel).
