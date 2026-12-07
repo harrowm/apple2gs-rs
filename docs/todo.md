@@ -22,9 +22,6 @@ unverified facts in `verify.md`, test results in `compat.md` and the README tabl
 ## Compatibility testing (README table, rows marked TBC)
 - Apple IIgs Diagnostics v2.2, v3.0 and v3.1; Apple Service Diagnostic v4.1; the ROM self-test (Open Apple + Option
   + Control + Reset); SynthLAB, NoiseTracker and SoundSmith; The Gate; Rastan, Out of This World and Task Force.
-- Montezuma GS from its own disk alone: fails with `$0044` (tool `$12`, QD Aux, not found); runs from a System 6 hard
-  disk with 8 MB. Find the smallest RAM it needs.
-- Pirates!: the copy-protection dates are in `Pirates Dates.pdf` (not yet read).
 
 ## Quality
 - Mutation testing: triage the missed mutants from the sharded run, file by file, with ROM-less tests or by excluding
