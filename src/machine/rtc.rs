@@ -337,13 +337,22 @@ mod tests {
     }
 
     #[test]
-    fn the_host_clock_gives_a_date_after_2020_in_mac_seconds() {
+    fn the_host_clock_gives_the_host_time_in_mac_seconds() {
+        let unix = || {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs()
+        };
+        let mac_epoch_to_unix = 2_082_844_800;
+        let before = unix() + mac_epoch_to_unix;
         let mut rtc = Rtc::default();
         rtc.set_from_host();
+        let after = unix() + mac_epoch_to_unix;
+        let got = u64::from(rtc.seconds);
         assert!(
-            rtc.seconds > 3_660_000_000,
-            "seconds since 1904: {}",
-            rtc.seconds
+            (before..=after).contains(&got),
+            "{got} not in {before}..={after}"
         );
     }
 

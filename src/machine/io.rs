@@ -636,11 +636,18 @@ mod tests {
 
     #[test]
     fn the_last_rom_bank_shows_through_at_c071_to_c07f() {
-        let mut h = hw();
-        // The test ROM's byte at offset n is (n as u8) ^ 0x5A, and the bank starts at $3C000 of it.
+        // A ROM whose bytes do not repeat within 64K, so a wrong bank or offset reads a different byte.
+        let rom: Vec<u8> = (0..0x40000u32)
+            .map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8)
+            .collect();
+        let mut h = Hw::new(rom.clone(), 1024).unwrap();
         for reg in 0x71..=0x7Fu16 {
-            assert_eq!(h.io_read(0xC000 + reg), (reg as u8) ^ 0x5A, "$C0{reg:02X}");
+            let want = rom[0x3C000 + reg as usize];
+            assert_eq!(h.io_read(0xC000 + reg), want, "$C0{reg:02X}");
         }
+        let distinct: std::collections::BTreeSet<u8> =
+            (0x71..=0x7Fusize).map(|r| rom[0x3C000 + r]).collect();
+        assert!(distinct.len() > 8, "the test bytes are mostly different");
     }
 
     #[test]
