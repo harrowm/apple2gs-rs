@@ -78,6 +78,8 @@ first byte as X, which is what `adb.rs` follows.
 - Stereo: even channel address plays left and odd right. The Hardware Reference does not say which side the demultiplexer
   puts channel 0 on, and The Gate's left and right levels are balanced in its recording, so that does not tell us either.
   Folding channels 2-7 onto 0 and 1 is how two-channel cards are described, not checked against software that uses them.
+  Listening test by the project owner: the left/right assignment (even left, odd right) sounds right with The Gate, so the
+  side is settled for the software we have; the Hardware Reference still does not state it.
 
 - `$C069`: not in the Hardware Reference. The California Demo reads and writes it straight after `$C068`: traced, it is
   `TSB`/`TRB $C068` with a 16-bit accumulator (high byte 0), so `$C069` is the incidental high byte of a 16-bit

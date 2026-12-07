@@ -4,8 +4,8 @@ Things we have agreed to do and not done yet. Newest first within each group. De
 unverified facts in `verify.md`, test results in `compat.md` and the README table.
 
 ## Sound
-- **Stereo: done** (D31, a hardware option, default on). Still open: confirm which side is left (verify.md), and
-  a four-channel (4soniq) option if any software needs it. Real slot cards (Mockingboard, Phasor) are a different
+- **Stereo: done** (D31, a hardware option, default on). Left and right confirmed by listening (even channels left, odd
+  right). Still open: a four-channel (4soniq) option if any software needs it. Real slot cards (Mockingboard, Phasor) are a different
   thing and are not modelled.
 - **The Gate's audio: compared, closed.** Pitch matches the MP3 and the stereo image matches (it uses channels 0 and 1).
   Tempo is 5-10% fast against the recordings we have (a video, a 2009 MP3) but the video's pitch is low by the same
