@@ -41,9 +41,6 @@ pub struct Settings {
     pub stereo: bool,
     /// Type capital letters (the host's Caps Lock state cannot be read).
     pub caps_lock: bool,
-    /// Take the mouse when the pointer moves onto the screen and give it back when it leaves, with no
-    /// click and no key. Off: click the screen to capture it and F9 to release it.
-    pub auto_capture: bool,
 }
 
 impl Default for Settings {
@@ -59,7 +56,6 @@ impl Default for Settings {
             ntsc: true,
             stereo: true,
             caps_lock: true,
-            auto_capture: true,
         }
     }
 }
@@ -184,15 +180,6 @@ mod tests {
     }
 
     #[test]
-    fn the_mouse_is_captured_automatically_unless_the_file_says_otherwise() {
-        assert!(Settings::default().auto_capture);
-        let older: Settings = serde_json::from_str("{}").unwrap();
-        assert!(older.auto_capture, "a file from before the option existed");
-        let off: Settings = serde_json::from_str(r#"{"auto_capture": false}"#).unwrap();
-        assert!(!off.auto_capture);
-    }
-
-    #[test]
     fn stereo_is_on_unless_the_file_says_otherwise() {
         assert!(Settings::default().stereo);
         let older: Settings = serde_json::from_str(r#"{"ram_kb": 2048}"#).unwrap();
@@ -216,7 +203,6 @@ mod tests {
             ntsc: false,
             stereo: false,
             caps_lock: false,
-            auto_capture: false,
             ..Settings::default()
         };
         saved.save_to(Some(path.clone())).unwrap();

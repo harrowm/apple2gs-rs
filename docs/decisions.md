@@ -271,10 +271,10 @@ D32: The minimum Rust version is 1.96 (`rust-version` in `Cargo.toml`, from 0.6.
 transitive crates (`parlance` 0.1.2) needs 1.96, so a lower number made `cargo install` fail on 1.85-1.95 with a less clear
 message. 0.6.1 was released with 1.85 and is otherwise identical.
 
-D33: The mouse is captured automatically (Input > "Capture automatically", on by default, saved as `auto_capture`). The ADB mouse is
-relative, so the host pointer cannot simply be mapped onto the emulated one. While the pointer is over the emulated screen (and the
-window has focus and no menu is in front) the host pointer is hidden and its motion, taken from the change in its position, feeds the
-emulated mouse; moving it off the screen releases it, which is why this mode does not lock the pointer. F9 lets go until the pointer has
-left the screen and come back. With the option off the old behaviour remains: click to capture, a locked pointer, F9 to release.
-The emulated pointer is not realigned with the host one: it stays wherever the guest left it, so after re-entering the screen the
-two are offset. *(verify on Windows and Linux; written and checked on macOS only by the build, not by use)*
+D33: The mouse is always captured automatically; there is no option and no status message. The ADB mouse is relative, so the host
+pointer cannot simply be mapped onto the emulated one. While the pointer is over the emulated screen (and the window has focus and no
+menu is in front) the host pointer is hidden and its motion, taken from the change in its position, feeds the emulated mouse; moving it
+off the screen releases it, which is why the pointer is never locked. F9 lets go until the pointer has left the screen and come back,
+and clicking the screen captures again. The earlier click-to-capture mode with a locked pointer (0.6.x) was removed once this one was
+tested. The emulated pointer is not realigned with the host one: it stays wherever the guest left it, so after re-entering the screen
+the two are offset. *(verify on Windows and Linux: checked on macOS only)*

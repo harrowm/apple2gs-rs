@@ -46,7 +46,7 @@ The FTA demos Modulae and Nucleus run with `--floppy`; Nucleus needs 2 MB of RAM
 
 The first disk on the command line is the boot disk. `--floppy FILE` puts an 800K/400K image in the built-in
 3.5" drive instead (the ROM's own driver reads and writes it; writes go to the file, so work on a copy), for demos that load raw tracks. The window has menus for running, disks, sound,
-hardware (RAM size, power cycle), input, view and debugging. F12 resets the machine, the mouse is captured while the pointer is over the screen (Input > Capture automatically; F9 lets go until you leave and return), F11 is full screen.
+hardware (RAM size, power cycle), input, view and debugging. F12 resets the machine, F9 lets go of the mouse until you leave the screen and return (it is captured whenever the pointer is over the screen), F11 is full screen.
 
 **Keys:** Delete and Backspace both send the IIgs delete code, Control-letter sends control codes, and Open Apple is
 Command on a Mac (Alt elsewhere) with Option as the Mac's Option key. The host's Caps Lock cannot be read, so Input > Caps Lock

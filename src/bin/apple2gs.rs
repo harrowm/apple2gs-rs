@@ -44,11 +44,9 @@ struct App {
     quick_state: Option<Vec<u8>>,
     about_open: bool,
     mouse_captured: bool,
-    /// Capture the mouse when the pointer is over the screen and release it when it leaves.
-    auto_capture: bool,
     /// F9 released the mouse while the pointer is still over the screen: stay released until it leaves.
     capture_suppressed: bool,
-    /// Where the pointer was last frame while captured without a lock, to turn its motion into counts.
+    /// Where the pointer was last frame while captured, to turn its motion into counts.
     last_pointer: Option<egui::Pos2>,
     /// Host-pointer motion not yet turned into whole mouse counts.
     mouse_rem: (f32, f32),
@@ -111,7 +109,6 @@ impl App {
             mouse_speed: self.mouse_speed,
             ntsc: self.gs.hw.ntsc,
             stereo: self.stereo,
-            auto_capture: self.auto_capture,
         }
     }
 
@@ -126,10 +123,11 @@ impl App {
         }
     }
 
-    /// Capture the mouse: hide the host pointer, lock it in place and feed its motion to the
-    /// emulated ADB mouse. The ADB mouse reports *relative* motion and the IIGS draws its own
-    /// pointer, so (like other emulators) there is no way to map absolute positions: the host
-    /// pointer has to be taken over while you use the emulated one.
+    /// Capture the mouse: hide the host pointer and feed its motion to the emulated ADB mouse. This
+    /// happens by itself while the pointer is over the screen and ends when it leaves. The ADB mouse
+    /// reports *relative* motion and the IIGS draws its own pointer, so there is no way to map absolute
+    /// positions: the host pointer is taken over while you use the emulated one. It is not locked, so
+    /// moving it off the screen is what releases it.
     fn set_mouse_capture(&mut self, ctx: &egui::Context, on: bool) {
         if on == self.mouse_captured {
             return;
@@ -137,26 +135,10 @@ impl App {
         self.mouse_captured = on;
         self.mouse_rem = (0.0, 0.0);
         self.last_pointer = None;
-        // Automatic capture leaves the pointer free so that moving it off the screen releases it.
-        let grab = match (on && !self.auto_capture, cfg!(target_os = "macos")) {
-            (false, _) => egui::viewport::CursorGrab::None,
-            (true, true) => egui::viewport::CursorGrab::Locked,
-            (true, false) => egui::viewport::CursorGrab::Confined,
-        };
-        ctx.send_viewport_cmd(egui::ViewportCommand::CursorGrab(grab));
         ctx.send_viewport_cmd(egui::ViewportCommand::CursorVisible(!on));
         if !on {
             self.gs.hw.adb.mouse_button(false);
         }
-        self.status = if on {
-            if self.auto_capture {
-                "Mouse captured - move off the screen (or F9) to release it".to_string()
-            } else {
-                "Mouse captured - F9 releases it".to_string()
-            }
-        } else {
-            "Mouse released".to_string()
-        };
     }
 
     // ---- Save states ----------------------------------------------------------------------
@@ -465,28 +447,11 @@ impl App {
                     });
                 });
                 ui.menu_button("Input", |ui| {
-                    let mut on = self.mouse_captured;
-                    if ui.checkbox(&mut on, "Capture mouse (F9)").changed() {
-                        let ctx = ui.ctx().clone();
-                        self.set_mouse_capture(&ctx, on);
-                    }
-                    let before = self.auto_capture;
-                    ui.checkbox(&mut self.auto_capture, "Capture automatically")
-                        .on_hover_text("Take the mouse when the pointer is over the screen and give it back when it leaves: no click, no F9.");
-                    if before != self.auto_capture {
-                        let ctx = ui.ctx().clone();
-                        self.set_mouse_capture(&ctx, false);
-                    }
                     ui.add(
                         egui::Slider::new(&mut self.mouse_speed, 0.25..=4.0)
                             .logarithmic(true)
                             .text("mouse speed"),
                     );
-                    ui.label(if self.auto_capture {
-                        "The mouse is yours while the pointer is over the screen; F9 releases it until you leave and return."
-                    } else {
-                        "Click the screen to capture the mouse; F9 releases it."
-                    });
                     ui.separator();
                     ui.checkbox(&mut self.caps_lock, "Caps Lock")
                         .on_hover_text("Type capital letters, as most Apple II software expects. The host's own Caps Lock cannot be read.");
@@ -823,8 +788,8 @@ impl eframe::App for App {
                             self.capture_suppressed = false;
                         }
                     }
-                    egui::Event::PointerMoved(pos) if self.mouse_captured && self.auto_capture => {
-                        // Not locked, so the motion is the change in the pointer's position.
+                    egui::Event::PointerMoved(pos) if self.mouse_captured => {
+                        // The pointer is not locked, so the motion is the change in its position.
                         if let Some(last) = self.last_pointer.replace(*pos) {
                             let k = self.mouse_speed / self.display_scale;
                             self.mouse_rem.0 += (pos.x - last.x) * k;
@@ -835,15 +800,6 @@ impl eframe::App for App {
                             self.gs.hw.adb.mouse_move(dx as i32, dy as i32);
                         }
                     }
-                    egui::Event::MouseMoved(v) if self.mouse_captured && !self.auto_capture => {
-                        let k = self.mouse_speed / self.display_scale;
-                        self.mouse_rem.0 += v.x * k;
-                        self.mouse_rem.1 += v.y * k;
-                        let (dx, dy) = (self.mouse_rem.0.trunc(), self.mouse_rem.1.trunc());
-                        self.mouse_rem.0 -= dx;
-                        self.mouse_rem.1 -= dy;
-                        self.gs.hw.adb.mouse_move(dx as i32, dy as i32);
-                    }
                     egui::Event::Key {
                         key: egui::Key::F9,
                         pressed: true,
@@ -851,7 +807,7 @@ impl eframe::App for App {
                     } => {
                         capture = Some(!self.mouse_captured);
                         // Let go for good until the pointer has left the screen and come back.
-                        self.capture_suppressed = self.mouse_captured && self.auto_capture;
+                        self.capture_suppressed = self.mouse_captured;
                     }
                     _ => {}
                 }
@@ -860,7 +816,7 @@ impl eframe::App for App {
                 capture = Some(false);
             }
         });
-        if self.auto_capture && capture.is_none() {
+        if capture.is_none() {
             if !self.mouse_captured && over_screen && !self.capture_suppressed {
                 capture = Some(true);
             } else if self.mouse_captured && !over_screen {
@@ -1135,7 +1091,6 @@ fn main() -> eframe::Result<()> {
         quick_state: None,
         about_open: false,
         mouse_captured: false,
-        auto_capture: settings.auto_capture,
         capture_suppressed: false,
         last_pointer: None,
         mouse_rem: (0.0, 0.0),
