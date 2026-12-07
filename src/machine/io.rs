@@ -633,4 +633,22 @@ mod tests {
         assert_eq!(h.rtc.bram[0x15], 0, "the aborted write stored nothing");
         assert_eq!(h.rtc.bram[0x1A], 0x11);
     }
+
+    #[test]
+    fn the_last_rom_bank_shows_through_at_c071_to_c07f() {
+        let mut h = hw();
+        // The test ROM's byte at offset n is (n as u8) ^ 0x5A, and the bank starts at $3C000 of it.
+        for reg in 0x71..=0x7Fu16 {
+            assert_eq!(h.io_read(0xC000 + reg), (reg as u8) ^ 0x5A, "$C0{reg:02X}");
+        }
+    }
+
+    #[test]
+    fn the_border_log_gets_the_low_four_bits_of_each_write() {
+        let mut h = hw();
+        h.io_write(0xC034, 0x4F);
+        assert_eq!(h.border_log.last().unwrap().1, 0x0F);
+        h.io_write(0xC034, 0x45);
+        assert_eq!(h.border_log.last().unwrap().1, 0x05);
+    }
 }

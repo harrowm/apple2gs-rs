@@ -153,14 +153,15 @@ mod tests {
 
     #[test]
     fn rep_and_sep_change_only_the_widths_they_name() {
-        // SEP #$30; LDA #1; LDX #2; REP #$20; LDA #$1234; LDX #2; REP #$10; LDX #$1234; SEP #$10; LDX #2
+        // SEP #$30; LDA #1; LDX #2; REP #$20; LDA #$1234; LDX #2; REP #$10; LDX #$1234; SEP #$10; LDX #2;
+        // LDA #$1234 (SEP #$10 did not touch the accumulator's width)
         let program = [
             0xE2, 0x30, 0xA9, 0x01, 0xA2, 0x02, 0xC2, 0x20, 0xA9, 0x34, 0x12, 0xA2, 0x02, 0xC2,
-            0x10, 0xA2, 0x34, 0x12, 0xE2, 0x10, 0xA2, 0x02,
+            0x10, 0xA2, 0x34, 0x12, 0xE2, 0x10, 0xA2, 0x02, 0xA9, 0x34, 0x12,
         ];
         let gs = gs_with_program(&program);
-        let lines = gs.disassemble(0x200, 10);
+        let lines = gs.disassemble(0x200, 11);
         let lens: Vec<usize> = lines.iter().map(|l| l.bytes.len()).collect();
-        assert_eq!(lens, [2, 2, 2, 2, 3, 2, 2, 3, 2, 2], "{lines:?}");
+        assert_eq!(lens, [2, 2, 2, 2, 3, 2, 2, 3, 2, 2, 3], "{lines:?}");
     }
 }
