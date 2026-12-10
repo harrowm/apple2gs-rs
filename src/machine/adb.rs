@@ -139,6 +139,11 @@ impl Adb {
         self.mouse_fill();
     }
 
+    /// True when every queued mouse movement has been read by the CPU.
+    pub fn mouse_idle(&self) -> bool {
+        self.mouse.is_empty() && self.pending_dx == 0 && self.pending_dy == 0
+    }
+
     /// The host mouse button went down or up.
     pub fn mouse_button(&mut self, down: bool) {
         if down != self.mouse_down {
@@ -335,6 +340,19 @@ mod tests {
         );
         assert_eq!(a.read_mouse(), 0x80 | 0x7D, "Y: -3 in 7 bits");
         assert_eq!(a.read_status() & status::MOUSE_FULL, 0, "queue drained");
+    }
+
+    #[test]
+    fn the_mouse_is_idle_only_once_all_movement_has_been_read() {
+        let mut a = Adb::default();
+        assert!(a.mouse_idle());
+        a.mouse_move(100, 0);
+        assert!(!a.mouse_idle());
+        for _ in 0..2 {
+            a.read_mouse();
+            a.read_mouse();
+        }
+        assert!(a.mouse_idle());
     }
 
     #[test]

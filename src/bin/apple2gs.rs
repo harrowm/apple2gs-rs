@@ -48,6 +48,9 @@ struct App {
     capture_suppressed: bool,
     /// Where the pointer was last frame while captured, to turn its motion into counts.
     last_pointer: Option<egui::Pos2>,
+    /// The pointer was just captured: the emulated pointer is being pushed into the top-left corner
+    /// (the toolbox clamps it there) so it can then be moved to where the host pointer is.
+    syncing_pointer: bool,
     /// Host-pointer motion not yet turned into whole mouse counts.
     mouse_rem: (f32, f32),
     /// Mouse counts per host point of motion.
@@ -70,6 +73,9 @@ struct App {
 
 /// Space around the screen, so it clears the window's rounded corners.
 const BORDER: f32 = 12.0;
+/// Canvas rows per mouse count vertically: the picture is 200 lines drawn double height (400 rows),
+/// so one count moves the emulated pointer two canvas rows.
+const LINE_SCALE: f32 = 2.0;
 
 /// Screen height the desktop keeps for itself: the system menu bar, the Dock and this window's title bar.
 /// (A 934 pt screen held at most an 842 pt window.)
@@ -135,10 +141,40 @@ impl App {
         self.mouse_captured = on;
         self.mouse_rem = (0.0, 0.0);
         self.last_pointer = None;
+        self.syncing_pointer = on;
+        if on {
+            // The ADB mouse only reports motion, so the emulated pointer could be anywhere. Slam it
+            // into the top-left corner; `sync_pointer` then moves it to the host pointer's position.
+            self.gs.hw.adb.mouse_move(-2048, -2048);
+        }
         ctx.send_viewport_cmd(egui::ViewportCommand::CursorVisible(!on));
         if !on {
             self.gs.hw.adb.mouse_button(false);
         }
+    }
+
+    /// Once the corner reset has been read, move the emulated pointer to where the host pointer is.
+    fn sync_pointer(&mut self, ctx: &egui::Context) {
+        if !self.syncing_pointer || !self.gs.hw.adb.mouse_idle() {
+            return;
+        }
+        self.syncing_pointer = false;
+        let pos = ctx.input(|i| i.pointer.latest_pos());
+        if let (Some(pos), Some(rect)) = (pos, self.screen_rect) {
+            let k = self.mouse_speed / self.display_scale;
+            // The rect includes the border; the emulated pointer's 0,0 is the picture's corner.
+            let (bx, by) = (
+                video::BORDER_X as f32 * self.display_scale,
+                video::BORDER_Y as f32 * self.display_scale,
+            );
+            let dx = (pos.x - rect.min.x - bx).max(0.0) * k;
+            let dy = (pos.y - rect.min.y - by).max(0.0) * k / LINE_SCALE;
+            self.gs
+                .hw
+                .adb
+                .mouse_move(dx.round() as i32, dy.round() as i32);
+        }
+        self.last_pointer = pos;
     }
 
     // ---- Save states ----------------------------------------------------------------------
@@ -788,12 +824,17 @@ impl eframe::App for App {
                             self.capture_suppressed = false;
                         }
                     }
+                    egui::Event::PointerMoved(pos)
+                        if self.mouse_captured && self.syncing_pointer =>
+                    {
+                        self.last_pointer = Some(*pos);
+                    }
                     egui::Event::PointerMoved(pos) if self.mouse_captured => {
                         // The pointer is not locked, so the motion is the change in its position.
                         if let Some(last) = self.last_pointer.replace(*pos) {
                             let k = self.mouse_speed / self.display_scale;
                             self.mouse_rem.0 += (pos.x - last.x) * k;
-                            self.mouse_rem.1 += (pos.y - last.y) * k;
+                            self.mouse_rem.1 += (pos.y - last.y) * k / LINE_SCALE;
                             let (dx, dy) = (self.mouse_rem.0.trunc(), self.mouse_rem.1.trunc());
                             self.mouse_rem.0 -= dx;
                             self.mouse_rem.1 -= dy;
@@ -826,6 +867,7 @@ impl eframe::App for App {
         if let Some(on) = capture {
             self.set_mouse_capture(ctx, on);
         }
+        self.sync_pointer(ctx);
 
         if !self.paused {
             // Max: run flat out for most of a frame, in 1/60 s slices of emulated time.
@@ -1091,6 +1133,7 @@ fn main() -> eframe::Result<()> {
         quick_state: None,
         about_open: false,
         mouse_captured: false,
+        syncing_pointer: false,
         capture_suppressed: false,
         last_pointer: None,
         mouse_rem: (0.0, 0.0),
