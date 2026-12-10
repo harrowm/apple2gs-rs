@@ -27,8 +27,8 @@ print SKIPPED; `REQUIRE_TEST_DATA=1` makes them fail.
 - Document decisions in `docs/decisions.md`; tag unverified facts *(verify)* and list them in `docs/verify.md`.
 - Module doc comment on every file saying what hardware it models. Readability over cleverness.
 
-## Where things stand (2026-12-08)
-Released: 0.6.3 on GitHub and crates.io (`main` = tag v0.6.3). Clean tree, nothing unpushed, nothing running.
+## Where things stand (2026-12-10)
+Released: 0.6.4 on GitHub and crates.io (`main` = tag v0.6.4; the emulated pointer jumps to the host pointer on capture). Clean tree, nothing unpushed, nothing running.
 What is open is in `docs/todo.md`; README rows marked TBC are the compatibility work (tell the owner what you tried).
 
 ## How the owner likes to work
