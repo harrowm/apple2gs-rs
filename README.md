@@ -44,8 +44,6 @@ cargo run --release -- roms/ROM3.bin disks/YourDisk.po
 The FTA demos Modulae and Nucleus run with `--floppy`; Nucleus needs 2 MB of RAM (Hardware > Memory). See
 `docs/compat.md`.
 
-`--doc-wrap keep|restart` is an experiment for the sound chip: what a free-running oscillator does at the end of its table (`keep` carries the overshoot into the next loop, the default; `restart` begins at the first byte, which makes noise drums that change pitch every frame sound more tonal). Which is right is not known.
-
 The first disk on the command line is the boot disk. `--floppy FILE` puts an 800K/400K image in the built-in
 3.5" drive instead (the ROM's own driver reads and writes it; writes go to the file, so work on a copy), for demos that load raw tracks. The window has menus for running, disks, sound,
 hardware (RAM size, power cycle), input, view and debugging. F12 resets the machine, F9 lets go of the mouse until you leave the screen and return (it is captured whenever the pointer is over the screen), F11 is full screen.

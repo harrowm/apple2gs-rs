@@ -89,5 +89,5 @@ first byte as X, which is what `adb.rs` follows.
 - ADB service request for a key while autopoll is off (D34): the first byte `$08`, and the second being the 7-bit key rather than an ADB
   key code with a key-up bit, are modelled from a description of another emulator, not checked against the Firmware Reference or the ROM.
 
-- DOC free-run wrap (D35): whether the accumulator keeps the overshoot (`--doc-wrap keep`, the default) or restarts from the first
-  table byte (`--doc-wrap restart`). `restart` matches another emulator's drum sound; neither is checked against the chip.
+- DOC free-run wrap (D35): a free-running oscillator restarts from the first table byte at the end of its table (0.6.6 on; before
+  that the overshoot carried into the next loop). The restart matches another emulator's drum sound; neither is checked against the chip.

@@ -980,44 +980,27 @@ impl eframe::App for App {
     }
 }
 
-const USAGE: &str = "Usage: apple2gs ROM.bin [--floppy FLOPPY_IMAGE] [--doc-wrap keep|restart] [DISK_IMAGE...]
+const USAGE: &str = "Usage: apple2gs ROM.bin [--floppy FLOPPY_IMAGE] [DISK_IMAGE...]
 
   ROM.bin      the Apple IIGS ROM 03 image (256 KB), e.g. roms/ROM3.bin
   DISK_IMAGE   .po, .hdv, .2mg or .2img images; the first is the boot disk
   --floppy F   put a floppy image in a drive, read-only: 800K/400K in the built-in 3.5\" drive, or
                a 140K .dsk/.do/.po, .nib or .woz in the 5.25\" drive (a second one goes in drive 2).
                The ROM's own disk driver reads it: for demos and games that load raw tracks
-  --doc-wrap M experiment for the sound chip: what a free-running oscillator does when it reaches the
-               end of its table. keep (the default) carries the overshoot into the next loop; restart
-               begins again at the first byte, so every loop is the same. Which one the chip does is
-               not known (see docs/verify.md)
 
   -h, --help      show this help
   -V, --version   show the version";
 
-/// The value of `--doc-wrap`: true for `restart`, false for `keep`, nothing for anything else.
-fn doc_wrap(value: &str) -> Option<bool> {
-    match value {
-        "keep" => Some(false),
-        "restart" => Some(true),
-        _ => None,
-    }
-}
-
 /// Handle `--help`, `--version` and unknown options before any window is opened. Returns the exit
 /// status if the program should stop.
 fn command_line_exit(args: &[String]) -> Option<i32> {
-    let mut value_of: Option<&str> = None;
+    let mut skip_value = false;
     for a in args {
-        if let Some(option) = value_of.take() {
-            if option == "--doc-wrap" && doc_wrap(a).is_none() {
-                eprintln!("apple2gs: --doc-wrap takes keep or restart, not {a}\n\n{USAGE}");
-                return Some(2);
-            }
+        if std::mem::take(&mut skip_value) {
             continue;
         }
         match a.as_str() {
-            "--floppy" | "--doc-wrap" => value_of = Some(a.as_str()),
+            "--floppy" => skip_value = true,
             "-h" | "--help" => {
                 println!("{USAGE}");
                 return Some(0);
@@ -1100,15 +1083,7 @@ fn main() -> eframe::Result<()> {
     let mut floppy_name = None;
     let mut floppy525_names: [Option<String>; 2] = [None, None];
     while let Some(path) = args.next() {
-        if path == "--doc-wrap" {
-            match args.next().as_deref().and_then(doc_wrap) {
-                Some(restart) => gs.hw.sound.doc.restart_on_wrap = restart,
-                None => {
-                    eprintln!("apple2gs: --doc-wrap takes keep or restart\n\n{USAGE}");
-                    std::process::exit(2);
-                }
-            }
-        } else if path == "--floppy" {
+        if path == "--floppy" {
             let Some(file) = args.next() else {
                 eprintln!("apple2gs: --floppy needs a file\n\n{USAGE}");
                 std::process::exit(2);
@@ -1254,36 +1229,6 @@ mod tests {
             adb_key_for(egui::Key::C, false, false),
             None,
             "plain letters come as text"
-        );
-    }
-
-    #[test]
-    fn doc_wrap_takes_keep_or_restart() {
-        assert_eq!(doc_wrap("keep"), Some(false));
-        assert_eq!(doc_wrap("restart"), Some(true));
-        assert_eq!(doc_wrap("Restart"), None);
-        assert_eq!(doc_wrap(""), None);
-    }
-
-    #[test]
-    fn the_command_line_checks_the_doc_wrap_value_and_lets_the_rest_through() {
-        let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert_eq!(
-            command_line_exit(&args(&["rom", "--doc-wrap", "restart"])),
-            None
-        );
-        assert_eq!(
-            command_line_exit(&args(&["--doc-wrap", "keep", "rom"])),
-            None
-        );
-        assert_eq!(
-            command_line_exit(&args(&["rom", "--doc-wrap", "loop"])),
-            Some(2)
-        );
-        assert_eq!(
-            command_line_exit(&args(&["rom", "--floppy", "--doc-wrap"])),
-            None,
-            "a value is a value, even one that looks like an option"
         );
     }
 
