@@ -72,6 +72,13 @@ pub struct Adb {
 const FIRST_BYTE_DELAY: u64 = 7_159;
 const NEXT_BYTE_DELAY: u64 = 1_432;
 
+/// Bit 0 of the micro's mode byte: set, it stops polling the keyboard and mouse into the latches.
+const MODE_AUTOPOLL_OFF: u8 = 0x01;
+/// The first byte of a keyboard service request, as read from `$C026`. *(verify)*
+const SRQ_KEYBOARD: u8 = 0x08;
+/// Most response bytes kept waiting; keys beyond it are lost, as an unserviced micro's queue is.
+const MAX_QUEUED_RESPONSES: usize = 32;
+
 /// Parameter bytes each microcontroller command takes, and what it answers.
 fn command_shape(cmd: u8) -> Option<(usize, &'static [u8])> {
     Some(match cmd {
@@ -97,8 +104,18 @@ fn command_shape(cmd: u8) -> Option<(usize, &'static [u8])> {
 impl Adb {
     /// A key press arrives from the host keyboard: `ascii` as the Apple II keyboard register sees it.
     /// A key typed while the previous one is still unread waits its turn instead of replacing it.
+    ///
+    /// While bit 0 of the micro's mode byte is set, keyboard autopoll is off and the key does not reach
+    /// the latch: it is queued as a keyboard service request for the interrupt handler to fetch from
+    /// `$C026` (`SRQ_KEYBOARD`, then the key). `Clear modes` with bit 0 turns autopoll back on. *(verify)*
     pub fn key_down(&mut self, ascii: u8) {
         self.any_key_down = true;
+        if self.mode & MODE_AUTOPOLL_OFF != 0 {
+            if self.responses.len() + 2 <= MAX_QUEUED_RESPONSES {
+                self.queue_response(&[SRQ_KEYBOARD, ascii & 0x7F]);
+            }
+            return;
+        }
         if self.key & 0x80 == 0 {
             self.key = ascii | 0x80;
         } else if self.typed_ahead.len() < 32 {
@@ -221,6 +238,14 @@ impl Adb {
         }
     }
 
+    /// Queue bytes for the CPU to read from `$C026`, the first arriving after the micro's delay.
+    fn queue_response(&mut self, bytes: &[u8]) {
+        if self.responses.is_empty() {
+            self.ready_at = self.now + FIRST_BYTE_DELAY;
+        }
+        self.responses.extend(bytes.iter().copied());
+    }
+
     fn data_ready(&self) -> bool {
         !self.responses.is_empty() && self.now >= self.ready_at
     }
@@ -251,10 +276,7 @@ impl Adb {
     fn finish(&mut self, cmd: u8, params: &[u8]) {
         if cmd == 0x09 || cmd == 0x0A {
             let byte = self.read_micro(u16::from(params[0]) | u16::from(params[1]) << 8);
-            if self.responses.is_empty() {
-                self.ready_at = self.now + FIRST_BYTE_DELAY;
-            }
-            self.responses.push_back(byte);
+            self.queue_response(&[byte]);
             return;
         }
         match cmd {
@@ -266,10 +288,7 @@ impl Adb {
         if let Some((_, answer)) = command_shape(cmd)
             && !answer.is_empty()
         {
-            if self.responses.is_empty() {
-                self.ready_at = self.now + FIRST_BYTE_DELAY;
-            }
-            self.responses.extend(answer.iter().copied());
+            self.queue_response(answer);
         }
     }
 
@@ -489,6 +508,75 @@ mod tests {
         adb.write_data(0x0B);
         adb.set_time(FIRST_BYTE_DELAY);
         assert_ne!(adb.read_status() & status::DATA_FULL, 0);
+    }
+
+    fn send(adb: &mut Adb, bytes: &[u8]) {
+        for &b in bytes {
+            adb.write_data(b);
+        }
+    }
+
+    #[test]
+    fn with_autopoll_off_a_key_is_a_service_request_not_a_latch_byte() {
+        let mut adb = Adb::default();
+        send(&mut adb, &[0x04, 0x01]);
+        adb.key_down(b'A');
+        assert_eq!(adb.read_key(), 0, "nothing reaches $C000");
+        assert_eq!(adb.read_status() & status::KEY_FULL, 0);
+        assert_eq!(
+            adb.read_status() & status::DATA_FULL,
+            0,
+            "after the micro's delay only"
+        );
+        adb.set_time(FIRST_BYTE_DELAY);
+        assert_ne!(adb.read_status() & status::DATA_FULL, 0);
+        assert_eq!(adb.read_data(), SRQ_KEYBOARD);
+        adb.set_time(FIRST_BYTE_DELAY + NEXT_BYTE_DELAY);
+        assert_eq!(adb.read_data(), b'A');
+        assert_eq!(
+            adb.read_status() & status::DATA_FULL,
+            0,
+            "the request is used up"
+        );
+    }
+
+    #[test]
+    fn a_service_request_raises_the_data_interrupt_when_enabled() {
+        let mut adb = Adb::default();
+        send(&mut adb, &[0x04, 0x01]);
+        adb.write_status(status::DATA_IRQ_EN);
+        adb.key_down(b'A');
+        assert!(!adb.irq());
+        adb.set_time(FIRST_BYTE_DELAY);
+        assert!(adb.irq());
+    }
+
+    #[test]
+    fn clear_modes_turns_autopoll_back_on() {
+        let mut adb = Adb::default();
+        send(&mut adb, &[0x04, 0x01, 0x05, 0x01]);
+        adb.key_down(b'A');
+        assert_eq!(adb.read_key(), 0xC1);
+        adb.set_time(FIRST_BYTE_DELAY);
+        assert_eq!(adb.read_status() & status::DATA_FULL, 0);
+    }
+
+    #[test]
+    fn other_mode_bits_leave_keys_in_the_latch() {
+        let mut adb = Adb::default();
+        send(&mut adb, &[0x04, 0x10]);
+        adb.key_down(b'A');
+        assert_eq!(adb.read_key(), 0xC1);
+    }
+
+    #[test]
+    fn an_unserviced_request_queue_stops_growing() {
+        let mut adb = Adb::default();
+        send(&mut adb, &[0x04, 0x01]);
+        for _ in 0..100 {
+            adb.key_down(b'A');
+        }
+        assert_eq!(adb.responses.len(), MAX_QUEUED_RESPONSES);
     }
 
     #[test]

@@ -85,3 +85,6 @@ first byte as X, which is what `adb.rs` follows.
   `TSB`/`TRB $C068` with a 16-bit accumulator (high byte 0), so `$C069` is the incidental high byte of a 16-bit
   read-modify-write and the value written back equals the value read. We return the floating bus (the last byte on the data bus) for a read
   and ignore a write; whether the real bus holds the `$C068` byte or something else is not checked.
+
+- ADB service request for a key while autopoll is off (D34): the first byte `$08`, and the second being the 7-bit key rather than an ADB
+  key code with a key-up bit, are modelled from a description of another emulator, not checked against the Firmware Reference or the ROM.

@@ -278,3 +278,12 @@ off the screen releases it, which is why the pointer is never locked. F9 lets go
 and clicking the screen captures again. The earlier click-to-capture mode with a locked pointer (0.6.x) was removed once this one was
 tested. The emulated pointer is not realigned with the host one: it stays wherever the guest left it, so after re-entering the screen
 the two are offset. *(verify on Windows and Linux: checked on macOS only)*
+
+D34: Keyboard autopoll follows bit 0 of the ADB micro's mode byte (`Set modes` `$04`, `Clear modes` `$05`). While the bit is set a
+key does not reach the `$C000` latch; it is queued as a keyboard service request: `$C027` bit 5 (and the data interrupt, if enabled)
+after the micro's delay, then `$C026` reads `$08` and the key (7 bits). The queue holds 32 bytes and drops keys beyond that, as an
+unserviced micro does. `Clear modes` `$01` turns autopoll on again. Found because a program that polled `$C000` directly worked here
+and saw no key on another emulator. Probe with the real ROM and a GS/OS 6.0.2 hard disk (2026-12-17): the bit is never set during boot,
+Finder Quit to the Program Launcher, or launching BASIC.System from the Launcher; only `Set modes`/`Clear modes` `$10` appear. So the
+Finder and GS/OS are unaffected here. Launching an S16 from the Finder (the case that sets the bit elsewhere) was not exercised.
+*(verify: the service-request byte `$08` and payload; the real micro sends ADB register-0 data for the keyboard)*
