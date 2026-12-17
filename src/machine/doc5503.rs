@@ -125,6 +125,11 @@ pub struct Doc {
     /// Emulated time of the next output sample, and the gap between output samples.
     next_out: u64,
     out_period: u64,
+    /// Experiment (`--doc-wrap restart`): a free-running oscillator that reaches the end of its table
+    /// starts again from byte 0 instead of carrying the overshoot into the next loop. Not saved in a
+    /// snapshot; off by default. *(verify which one the chip does)*
+    #[serde(skip)]
+    pub restart_on_wrap: bool,
     /// Output samples (the mono mix, -1.0..1.0) waiting to be taken.
     samples: Vec<f32>,
     /// The same period as two outputs, as a stereo card on the J25 connector would give them:
@@ -174,6 +179,7 @@ impl Doc {
             area_right: 0.0,
             master: 15,
             speaker: 0.0,
+            restart_on_wrap: false,
         }
     }
 
@@ -392,7 +398,12 @@ impl Doc {
 
         if wrapped {
             match mode {
-                Mode::FreeRun => self.interrupt(n),
+                Mode::FreeRun => {
+                    if self.restart_on_wrap {
+                        self.osc[n].acc = 0;
+                    }
+                    self.interrupt(n);
+                }
                 Mode::OneShot | Mode::Swap => self.halt(n, ram),
                 Mode::SyncAm => {
                     if n.is_multiple_of(2) {
@@ -536,6 +547,53 @@ mod tests {
         let (mut doc, ram) = doc_with_table(&table, 0b0000_0000);
         scans(&mut doc, &ram, 300);
         assert_ne!(doc.read(0xA0) & CTL_HALT, 0);
+    }
+
+    /// The table byte each scan of a free-running oscillator reads, 1.5 entries a scan (so a loop is
+    /// not a whole number of scans), for 400 scans.
+    fn free_run_bytes(restart: bool) -> Vec<u8> {
+        let table: Vec<u8> = (0..256).map(|i| i.min(254) as u8 + 1).collect(); // rises, never 0
+        let (mut doc, ram) = doc_with_table(&table, 0b0000_0000);
+        doc.restart_on_wrap = restart;
+        doc.write(0x20, 0x03); // 768 a scan
+        (0..400)
+            .map(|_| {
+                scans(&mut doc, &ram, 1);
+                doc.osc[0].data
+            })
+            .collect()
+    }
+
+    /// The scans at which the table wrapped (the byte read fell back).
+    fn wraps(bytes: &[u8]) -> Vec<usize> {
+        (1..bytes.len())
+            .filter(|&i| bytes[i] < bytes[i - 1])
+            .collect()
+    }
+
+    #[test]
+    fn a_free_running_oscillator_keeps_its_overshoot_by_default() {
+        let bytes = free_run_bytes(false);
+        let w = wraps(&bytes);
+        assert!(w.len() >= 2, "{w:?}");
+        assert_ne!(
+            bytes[w[0]..w[0] + 8],
+            bytes[w[1]..w[1] + 8],
+            "each loop starts a little further on"
+        );
+    }
+
+    #[test]
+    fn restarting_on_a_wrap_plays_every_loop_from_the_first_byte() {
+        let bytes = free_run_bytes(true);
+        let w = wraps(&bytes);
+        assert!(w.len() >= 2, "{w:?}");
+        assert_eq!(bytes[w[0]..w[0] + 8], bytes[w[1]..w[1] + 8]);
+        assert_eq!(
+            bytes[w[0] + 1],
+            2,
+            "the scan after a restart reads entry 1 (768 >> 9)"
+        );
     }
 
     #[test]

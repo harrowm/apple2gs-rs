@@ -287,3 +287,14 @@ and saw no key on another emulator. Probe with the real ROM and a GS/OS 6.0.2 ha
 Finder Quit to the Program Launcher, or launching BASIC.System from the Launcher; only `Set modes`/`Clear modes` `$10` appear. So the
 Finder and GS/OS are unaffected here. Launching the S16 key tests (`KEYTEST`, `KEYAUTO`, from `~/firebird/dist/KeyTest.po`) from the Finder shows the same: `Clear modes $10` only, no bit 0, and the plain `KEYTEST` sees its key at `$C000`. So this emulator's GS/OS does not set the bit when the Finder hands over to an S16, which the issue says GS/OS does elsewhere; why is not known.
 *(verify: the service-request byte `$08` and payload; the real micro sends ADB register-0 data for the keyboard)*
+
+D35: `--doc-wrap keep|restart` (experimental, default `keep`) chooses what a free-running DOC oscillator does when it reaches the end
+of its table. `keep` (what we always did) carries the overshoot into the next loop, so the same table read at a rate that does not
+divide it gives a slightly different byte sequence each loop. `restart` sets the accumulator to 0 on the wrap, so every loop plays the
+same bytes. The idea came from the reporter of issue #2, who described how another emulator behaves (we did not read its code). A game
+that rewrites a noise drum's pitch every frame (Firebird) has sharp spectral lines with `restart` and smeared ones with `keep`: strongest
+line over the band's median in the loudest 15% of 1024-sample windows from 65 to 100 s, 25 dB with `restart` and 14 dB with `keep`
+(4096-sample windows: 31 and 22 dB); the reporter measured 22-34 dB and 24-31 dB in the other emulator. So `restart` sounds like it,
+but that does not say it is what the chip does. The default stays `keep` until that is known. Sample-and-hold output instead of
+the box filter (D19) made the lines weaker, not stronger, so it is not the cause. *(verify: needs the datasheet's end-of-table logic or
+a recording of real hardware)*
