@@ -28,7 +28,7 @@ print SKIPPED; `REQUIRE_TEST_DATA=1` makes them fail.
 - Module doc comment on every file saying what hardware it models. Readability over cleverness.
 
 ## Where things stand (2026-12-17)
-Released: 0.6.5 on GitHub and crates.io (tag v0.6.5; ADB keyboard autopoll follows micro mode bit 0, D34). Issue #1 stays open: our GS/OS never sets bit 0, so the original cause is unknown. Clean tree, nothing running (this notes commit may be unpushed).
+Released: 0.6.6 on GitHub and crates.io (tag v0.6.6; a free-running DOC oscillator restarts from its first table byte at a wrap, D35; 0.6.5 was ADB autopoll, D34). Issues #1 (our GS/OS never sets ADB mode bit 0, original cause unknown) and #2 (DOC drums; restart unverified against the chip) are open. Clean tree, nothing running (this notes commit may be unpushed).
 What is open is in `docs/todo.md`; README rows marked TBC are the compatibility work (tell the owner what you tried).
 
 ## How the owner likes to work
