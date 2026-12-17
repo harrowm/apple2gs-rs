@@ -285,5 +285,5 @@ after the micro's delay, then `$C026` reads `$08` and the key (7 bits). The queu
 unserviced micro does. `Clear modes` `$01` turns autopoll on again. Found because a program that polled `$C000` directly worked here
 and saw no key on another emulator. Probe with the real ROM and a GS/OS 6.0.2 hard disk (2026-12-17): the bit is never set during boot,
 Finder Quit to the Program Launcher, or launching BASIC.System from the Launcher; only `Set modes`/`Clear modes` `$10` appear. So the
-Finder and GS/OS are unaffected here. Launching an S16 from the Finder (the case that sets the bit elsewhere) was not exercised.
+Finder and GS/OS are unaffected here. Launching the S16 key tests (`KEYTEST`, `KEYAUTO`, from `~/firebird/dist/KeyTest.po`) from the Finder shows the same: `Clear modes $10` only, no bit 0, and the plain `KEYTEST` sees its key at `$C000`. So this emulator's GS/OS does not set the bit when the Finder hands over to an S16, which the issue says GS/OS does elsewhere; why is not known.
 *(verify: the service-request byte `$08` and payload; the real micro sends ADB register-0 data for the keyboard)*
