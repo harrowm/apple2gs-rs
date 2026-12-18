@@ -27,8 +27,8 @@ print SKIPPED; `REQUIRE_TEST_DATA=1` makes them fail.
 - Document decisions in `docs/decisions.md`; tag unverified facts *(verify)* and list them in `docs/verify.md`.
 - Module doc comment on every file saying what hardware it models. Readability over cleverness.
 
-## Where things stand (2026-12-17)
-Released: 0.6.6 on GitHub and crates.io (tag v0.6.6; a free-running DOC oscillator restarts from its first table byte at a wrap, D35; 0.6.5 was ADB autopoll, D34). Issues #1 (our GS/OS never sets ADB mode bit 0, original cause unknown) and #2 (DOC drums; restart unverified against the chip) are open. Clean tree, nothing running (this notes commit may be unpushed).
+## Where things stand (2026-12-18)
+Released: 0.6.6 on GitHub and crates.io (tag v0.6.6; a free-running DOC oscillator restarts from its first table byte at a wrap, D35; 0.6.5 was ADB autopoll, D34). Issues #1 and #2 are closed (cause of #1 unknown: our GS/OS never sets ADB mode bit 0; #2's restart is unverified against the chip; both listed in `docs/verify.md`). Everything is pushed, clean tree, nothing running. Mutation testing has not been run on the 0.6.5/0.6.6 code.
 What is open is in `docs/todo.md`; README rows marked TBC are the compatibility work (tell the owner what you tried).
 
 ## How the owner likes to work
